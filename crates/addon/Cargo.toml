@@ -1,0 +1,23 @@
+[package]
+name = "buttercap-addon"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+build = "../../resources.rs"
+
+[build-dependencies]
+winresource = "0.1.34"
+
+[lib]
+name = "buttercap_addon"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+buttercap-ipc = { path = "../ipc" }
+buttercap-limiter = { path = "../limiter" }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,821 @@
+use crate::{
+    running::Row,
+    state::{Controller, Panel},
+    theme::*,
+};
+use buttercap_controller::{LaunchMode, Profile, format_rate};
+use eframe::egui::{
+    self, Align2, Color32, Context, Frame, Id, Modal, Painter, Pos2, Rect, Stroke, StrokeKind, Ui,
+    pos2, vec2,
+};
+
+use windows_sys::Win32::Foundation::HWND;
+
+pub fn show(ctx: &Context, model: &mut Controller, owner: HWND) {
+    let panel = model.panel;
+    if panel == Panel::Main {
+        return;
+    }
+    let dialog = Modal::new(Id::new("ButterCap dialog"))
+        .frame(
+            Frame::NONE
+                .fill(CARD)
+                .corner_radius(17)
+                .stroke(Stroke::new(1_f32, EDGE)),
+        )
+        .backdrop_color(Color32::from_rgba_unmultiplied(50, 31, 1, 151))
+        .show(ctx, |ui| {
+            let (size, title) = match panel {
+                Panel::Guide => (vec2(534., 468.), "Using ButterCap"),
+                Panel::Running => (vec2(594., 466.), "Running games"),
+                Panel::Setup => (vec2(564., 542.), "Game setup"),
+                Panel::Main => unreachable!(),
+            };
+            let (bounds, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let at = bounds.min;
+            words(ui.painter(), at + vec2(27., 39.), title, bold(21.), INK);
+            if button(
+                ui,
+                rect(bounds.right() - 63., at.y + 20., 39., 38.),
+                "Close panel",
+                Some(Glyph::Close),
+                Kind::Bare,
+                true,
+            )
+            .clicked()
+            {
+                ui.close();
+            }
+            match panel {
+                Panel::Guide => guide(ui.painter(), bounds),
+                Panel::Running => running(ui, model, bounds, owner),
+                Panel::Setup => setup(ui, model, bounds),
+                Panel::Main => {}
+            }
+        });
+    if dialog.should_close() && model.panel == panel {
+        model.close_panel();
+    }
+}
+
+fn paragraph(p: &Painter, at: Pos2, width: f32, text: &str, color: Color32) {
+    let galley = p.layout(text.into(), body(14.), color, width);
+    p.galley(at, galley, color);
+}
+
+fn guide(p: &Painter, bounds: Rect) {
+    let left = bounds.left() + 27.;
+    let top = bounds.top();
+    let width = bounds.width() - 54.;
+    for (y, title, body) in [
+        (
+            82.,
+            "Attach to a running game",
+            "Choose Attach to see running apps. Select an offline game to load ButterCap into it. Connected games use saved limits automatically. Detach releases one session until it reconnects.",
+        ),
+        (
+            181.,
+            "Adjust the cap while playing",
+            "When Live appears, choose a preset or type 10–1000 FPS with up to three decimals. Off or closing ButterCap releases the cap. Game option applies only at launch.",
+        ),
+        (
+            280.,
+            "Try Orbit and read the graph",
+            "Use the arrow by Start demo to pick Direct3D 11 or OpenGL. Space pauses Orbit and Esc closes it. Freeze the graph and hover to inspect a CPU frame interval and wait time.",
+        ),
+    ] {
+        words(p, pos2(left, top + y), title, bold(15.), AMBER);
+        paragraph(p, pos2(left, top + y + 14.), width, body, TEXT);
+    }
+    line(
+        p,
+        pos2(left, top + 378.),
+        pos2(left + width, top + 378.),
+        1.,
+        EDGE,
+    );
+    words(
+        p,
+        pos2(left, top + 405.),
+        "Ctrl+R   Attach       Ctrl+O   Add game       Ctrl+L   Edit limit       Ctrl+S   CSV",
+        body(12.5),
+        TEXT,
+    );
+    words(
+        p,
+        pos2(left, top + 436.),
+        concat!(
+            "ButterCap ",
+            env!("CARGO_PKG_VERSION"),
+            "     ·     MIT license"
+        ),
+        body(12.),
+        TEXT,
+    );
+}
+
+enum RunningAction {
+    Attach(u64),
+    Process(crate::running::Process),
+    Detach(u64),
+    Profile(usize),
+    Browse(Option<std::path::PathBuf>),
+}
+
+struct RunningEntry {
+    name: String,
+    subtitle: String,
+    status: String,
+    tooltip: String,
+    live: bool,
+    primary: &'static str,
+    action: RunningAction,
+    detach: Option<u64>,
+    enabled: bool,
+}
+
+impl RunningEntry {
+    fn describe(model: &Controller, item: &Row) -> Self {
+        let index = match item {
+            Row::Steam(game) => {
+                return Self {
+                    name: game.name.clone(),
+                    subtitle: format!("Steam  ·  App {}", game.id),
+                    status: "No connection  ·  Choose an EXE to save a limit".into(),
+                    tooltip: game
+                        .folder
+                        .as_ref()
+                        .map_or_else(|| game.name.clone(), |path| path.display().to_string()),
+                    live: false,
+                    primary: "Choose EXE",
+                    action: RunningAction::Browse(game.folder.clone()),
+                    detach: None,
+                    enabled: true,
+                };
+            }
+            Row::Process(process) => {
+                let attaching = model.attaching(process.pid);
+                return Self {
+                    name: if process.window.trim().is_empty() {
+                        process
+                            .path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        process.window.clone()
+                    },
+                    subtitle: format!(
+                        "{}  ·  PID {}",
+                        process
+                            .path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                        process.pid
+                    ),
+                    status: if model.attach_waiting(process.pid) {
+                        "Waiting for the game to connect…".into()
+                    } else if attaching {
+                        "Loading ButterCap into this process…".into()
+                    } else {
+                        "Ready to attach".into()
+                    },
+                    tooltip: process.path.display().to_string(),
+                    live: false,
+                    primary: if attaching { "Attaching…" } else { "Attach" },
+                    action: RunningAction::Process(process.clone()),
+                    detach: None,
+                    enabled: !attaching,
+                };
+            }
+            Row::Target(index) => *index,
+        };
+        let target = &model.targets[index];
+        let title = model.steam.title_for(&target.path);
+        let profile = model.profile_for(&target.path);
+        let rate = if profile.enabled {
+            format!("{} FPS", format_rate(profile.request()))
+        } else {
+            "Off".to_string()
+        };
+        let mut entry = Self {
+            name: title.map_or_else(|| target.title(), |game| game.name.clone()),
+            subtitle: if title.is_some() {
+                format!("Steam  ·  {}", target.title())
+            } else {
+                "Launched by ButterCap".into()
+            },
+            status: format!("No connection  ·  Saved limit {rate}"),
+            tooltip: target.path.display().to_string(),
+            live: false,
+            primary: "Profile",
+            action: RunningAction::Profile(index),
+            detach: None,
+            enabled: true,
+        };
+        if let Some(session) = &target.session {
+            let attached = session.attached();
+            let reading = session.read(profile.request());
+            entry.subtitle = format!(
+                "{}  ·  PID {}  ·  {}",
+                session.source,
+                session.pid,
+                target.title()
+            );
+            entry.live = reading.receiving && reading.applied;
+            entry.status = if !attached {
+                format!("Detached  ·  Saved limit {rate}")
+            } else if !reading.applied {
+                format!("Applying limit  ·  {rate}")
+            } else if !reading.receiving {
+                format!("Waiting for frames  ·  Limit {rate}")
+            } else {
+                format!("Live  ·  {:.1} FPS  ·  Limit {rate}", reading.frames.fps)
+            };
+            if attached && (target.demo || model.has_profile(&target.path)) {
+                entry.primary = "View";
+                entry.detach = Some(session.id);
+            } else {
+                entry.primary = "Attach";
+                entry.action = RunningAction::Attach(session.id);
+            }
+        }
+        entry
+    }
+
+    fn show(self, ui: &mut Ui, row: Rect, key: Id) -> Option<RunningAction> {
+        let right = row.right() - 13.;
+        let left = row.left() + 27.;
+        let top = row.top();
+        let width = right - left - 117.;
+        let p = ui.painter();
+        p.rect_filled(row, 11, if self.live { LIGHT } else { CREAM });
+        p.circle_filled(
+            pos2(left - 13., top + 21.),
+            4.,
+            if self.live { OLIVE } else { BORDER },
+        );
+        clipped(
+            p,
+            rect(left, top + 8., width, 24.),
+            &self.name,
+            bold(16.),
+            INK,
+        );
+        clipped(
+            p,
+            rect(left, top + 32., width, 21.),
+            &self.subtitle,
+            body(12.5),
+            TEXT,
+        );
+        clipped(
+            p,
+            rect(left, top + 53., width, 22.),
+            &self.status,
+            body(13.),
+            if self.live { OLIVE } else { TEXT },
+        );
+        let mut actions = ui.new_child(egui::UiBuilder::new().id_salt(key).max_rect(row));
+        actions
+            .interact(
+                rect(left, top, width, 84.),
+                key.with("detail"),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(self.tooltip);
+        let main = rect(
+            right - 104.,
+            top + if self.detach.is_some() { 9. } else { 22. },
+            104.,
+            39.,
+        );
+        let kind = if self.detach.is_some() || matches!(self.action, RunningAction::Attach(_)) {
+            Kind::Dark
+        } else {
+            Kind::Pale
+        };
+        if button(&mut actions, main, self.primary, None, kind, self.enabled).clicked() {
+            return Some(self.action);
+        }
+        if let Some(id) = self.detach
+            && button(
+                &mut actions,
+                rect(right - 104., top + 49., 104., 29.),
+                "Detach",
+                None,
+                Kind::Bare,
+                true,
+            )
+            .on_hover_text(
+                "Release this session only. Keep the saved limit for the next connection.",
+            )
+            .clicked()
+        {
+            return Some(RunningAction::Detach(id));
+        }
+        None
+    }
+}
+
+fn running(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
+    let x = bounds.left() + 26.;
+    let y = bounds.top();
+    let w = bounds.width() - 52.;
+    let p = ui.painter().clone();
+    words(
+        &p,
+        pos2(x, y + 74.),
+        "Choose a visible game to load ButterCap and apply its saved cap.",
+        body(14.),
+        TEXT,
+    );
+    let list = rect(x, y + 97., w, 276.);
+    let mut choice = None;
+    if model.running_games.is_empty() {
+        p.rect_filled(list, 12, LIGHT);
+        let center = list.center();
+        icon(&p, center - vec2(0., 36.), Glyph::Game, TEXT);
+        middle(
+            &p,
+            center,
+            if model.steam.ready {
+                "No running games found"
+            } else {
+                "Checking for games…"
+            },
+            bold(17.),
+            INK,
+        );
+        middle(
+            &p,
+            center + vec2(0., 27.),
+            "Steam titles and connected games will appear here.",
+            body(14.),
+            TEXT,
+        );
+    } else {
+        let mut list_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("running games")
+                .max_rect(list),
+        );
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(&mut list_ui, |ui| {
+                for item in &model.running_games {
+                    let (row, _) = ui
+                        .allocate_exact_size(vec2(ui.available_width(), 84.), egui::Sense::hover());
+                    if !ui.is_rect_visible(row) {
+                        continue;
+                    }
+                    // A refresh can reorder the list between pointer down and up.
+                    let key = match item {
+                        Row::Steam(game) => Id::new(("steam", game.id)),
+                        Row::Process(process) => Id::new(("process", process.pid)),
+                        Row::Target(i) => {
+                            Id::new(("game", &model.targets[*i].path, model.targets[*i].id()))
+                        }
+                    };
+                    if let Some(action) = RunningEntry::describe(model, item).show(ui, row, key) {
+                        choice = Some(action);
+                    }
+                }
+            });
+    }
+    line(&p, pos2(x, y + 389.), pos2(x + w, y + 389.), 1., EDGE);
+    paragraph(
+        &p,
+        pos2(x, y + 403.),
+        w - 145.,
+        "Use only trusted offline games that allow in-process hooks and have no anti-cheat.",
+        TEXT,
+    );
+    if button(
+        ui,
+        rect(x + w - 125., y + 403., 125., 40.),
+        "Add game",
+        Some(Glyph::Plus),
+        Kind::Gold,
+        true,
+    )
+    .clicked()
+    {
+        choice = Some(RunningAction::Browse(None));
+    }
+    match choice {
+        Some(RunningAction::Attach(id)) => model.set_attached(id, true),
+        Some(RunningAction::Detach(id)) => model.set_attached(id, false),
+        Some(RunningAction::Process(process)) => model.attach_process(&process),
+        Some(RunningAction::Profile(index)) => {
+            model.select(index);
+            model.close_panel();
+        }
+        Some(RunningAction::Browse(folder)) => model.choose_game_in(owner, folder.as_deref()),
+        None => {}
+    }
+}
+
+fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
+    let p = ui.painter().clone();
+    let x = bounds.left() + 27.;
+    let y = bounds.top();
+    let w = bounds.width() - 54.;
+    let r = x + w;
+    let target = rect(x, y + 62., w, 63.);
+    p.rect(
+        target,
+        12,
+        LIGHT,
+        Stroke::new(1_f32, EDGE),
+        StrokeKind::Inside,
+    );
+    icon(&p, pos2(x + 28., y + 94.), Glyph::Game, INK);
+    clipped(
+        &p,
+        rect(x + 53., y + 70., w - 149., 25.),
+        &model.active.title(),
+        bold(16.),
+        INK,
+    );
+    clipped(
+        &p,
+        rect(x + 53., y + 95., w - 65., 22.),
+        &model.active.location(),
+        body(12.5),
+        TEXT,
+    );
+    ui.interact(target, ui.id().with("selected game"), egui::Sense::hover())
+        .on_hover_text(model.active.path.display().to_string());
+    if let Some(setup) = &model.setup {
+        p.text(
+            pos2(r - 15., y + 83.),
+            Align2::RIGHT_CENTER,
+            format!("{}-bit", setup.bits()),
+            bold(13.),
+            TEXT,
+        );
+    }
+    let running = model.running();
+    let live = model.active.session.is_some();
+    use LaunchMode::*;
+    if running {
+        let (title, description) = if model.detached() {
+            (
+                "Detached from this session",
+                "You can still edit the saved limit. Choose Attach to resume control of this session. Other connected instances keep using the same profile.",
+            )
+        } else if live {
+            (
+                "Connected to ButterCap",
+                "Adjust the limit here or on the dashboard. All attached instances of this EXE share the limit. ButterCap applies it automatically when the game reconnects.",
+            )
+        } else if model.mode() == Integrated {
+            (
+                "Waiting for a ButterCap integration",
+                "The EXE is running. Only a compatible game or plug-in can supply frames in this mode. An ordinary game will keep running without a ButterCap limit.",
+            )
+        } else if model.mode().uses_dxgi_injection() {
+            (
+                "Waiting for graphics hook",
+                "The game is running. ButterCap loaded its runtime hook into this process and is waiting for Direct3D 8, 9, 10, 11 or 12, or desktop OpenGL presentation frames.",
+            )
+        } else if model.mode().uses_dxgi_proxy() {
+            (
+                "Waiting for DXGI proxy",
+                "The game is running. The managed dxgi.dll proxy is waiting for a Direct3D 10, 11 or 12 Present call from this process.",
+            )
+        } else if model.mode().live() {
+            (
+                "Waiting for Vulkan",
+                "The game is running. If the game allows it, select Vulkan in its graphics options. The dashboard will show Live when the rendering EXE presents frames.",
+            )
+        } else {
+            (
+                "Game launch option",
+                "The game received a launch argument. There is no live feedback for this method. The engine may ignore the requested limit. Changes made here apply next time you launch.",
+            )
+        };
+        words(&p, pos2(x, y + 162.), title, bold(17.), INK);
+        paragraph(&p, pos2(x, y + 187.), w, description, TEXT);
+    } else {
+        let current = model.mode();
+        let vulkan = match current {
+            GodotLimit => GodotVulkan,
+            UnrealLimit => UnrealVulkan,
+            _ => Vulkan,
+        };
+        let startup = if current == UnrealVulkan {
+            UnrealLimit
+        } else {
+            GodotLimit
+        };
+        let methods = [
+            ("Live Vulkan", vulkan, current.uses_vulkan()),
+            ("Runtime hook", DxgiInjection, current == DxgiInjection),
+            ("DXGI proxy", DxgiProxy, current == DxgiProxy),
+            ("DX / OpenGL", Integrated, current == Integrated),
+            ("Game option", startup, !current.live()),
+        ];
+        let width = (w - 32.) / 5.;
+        for (index, (label, mode, selected)) in methods.into_iter().enumerate() {
+            if button(
+                ui,
+                rect(x + index as f32 * (width + 8.), y + 137., width, 38.),
+                label,
+                None,
+                if selected { Kind::Dark } else { Kind::Gold },
+                model.setup.is_some(),
+            )
+            .clicked()
+                && !selected
+            {
+                model.choose_mode(mode);
+            }
+        }
+        if model.mode() == DxgiInjection {
+            words(
+                &p,
+                pos2(x, y + 205.),
+                "Runtime graphics injection",
+                bold(15.),
+                AMBER,
+            );
+        } else if model.mode() == DxgiProxy {
+            words(
+                &p,
+                pos2(x, y + 205.),
+                "Managed DXGI proxy",
+                bold(15.),
+                AMBER,
+            );
+            let state = model.dxgi_proxy_state();
+            let installed = state
+                .as_ref()
+                .is_ok_and(|state| *state == buttercap_controller::DxgiProxyState::Installed);
+            let label = if installed {
+                "Remove proxy"
+            } else {
+                "Install proxy"
+            };
+            if button(
+                ui,
+                rect(r - 147., y + 187., 147., 34.),
+                label,
+                None,
+                Kind::Pale,
+                model.setup.is_some(),
+            )
+            .on_hover_text(if installed {
+                "Restore the original dxgi.dll and remove ButterCap metadata"
+            } else {
+                "Copy the matching proxy beside the selected EXE; the game must be closed"
+            })
+            .clicked()
+            {
+                if installed {
+                    model.remove_dxgi_proxy();
+                } else {
+                    model.install_dxgi_proxy();
+                }
+            }
+        } else if model.mode() == Integrated {
+            words(
+                &p,
+                pos2(x, y + 205.),
+                "Requires a ButterCap integration",
+                bold(15.),
+                AMBER,
+            );
+            if let Some(game) = &model.setup {
+                let bits = game.bits();
+                let title = if bits == 64 {
+                    "View x64 DLLs"
+                } else {
+                    "View x86 DLLs"
+                };
+                if button(
+                    ui,
+                    rect(r - 147., y + 187., 147., 34.),
+                    title,
+                    None,
+                    Kind::Pale,
+                    true,
+                )
+                .on_hover_text("Open the matching folder in this ButterCap package")
+                .clicked()
+                    && crate::platform::show_graphics(&model.folder, bits).is_err()
+                {
+                    crate::platform::alert(
+                        "Could not open the graphics folder. Extract the complete ButterCap ZIP.",
+                    );
+                }
+            }
+        } else {
+            let modes: &[(LaunchMode, &str)] = if model.mode().uses_vulkan() {
+                &[
+                    (Vulkan, "Default"),
+                    (UnityVulkan, "Unity"),
+                    (UnrealVulkan, "Unreal"),
+                    (GodotVulkan, "Godot"),
+                ]
+            } else {
+                &[(GodotLimit, "Godot 4.2+"), (UnrealLimit, "Unreal Engine")]
+            };
+            let width = (w - 7. * (modes.len() - 1) as f32) / modes.len() as f32;
+            for (index, &(mode, label)) in modes.iter().enumerate() {
+                let selected = mode == model.mode();
+                if button(
+                    ui,
+                    rect(x + index as f32 * (width + 7.), y + 184., width, 34.),
+                    label,
+                    None,
+                    if selected { Kind::Dark } else { Kind::Pale },
+                    model.setup.is_some(),
+                )
+                .clicked()
+                    && !selected
+                {
+                    model.choose_mode(mode);
+                }
+            }
+        }
+        let detail = match model.mode() {
+            DxgiInjection => {
+                "On launch, ButterCap loads its matching hook into the selected process and paces Direct3D 8, 9, 10, 11 or 12, or desktop OpenGL presentation. Use trusted offline games that permit in-process hooks and have no anti-cheat."
+            }
+            DxgiProxy => {
+                "On launch, the selected EXE loads ButterCap's managed dxgi.dll proxy normally. It forwards the system DLL and paces DXGI Present/Present1 in that process."
+            }
+            Integrated => {
+                "The game or its plug-in must load our DLL. ButterCap starts the EXE normally. Check for Live before adjusting the cap."
+            }
+            Vulkan => {
+                "Launch using the game’s current renderer. Live control needs Vulkan. No setup or files in the game folder."
+            }
+            UnityVulkan => {
+                "Request Vulkan with -force-vulkan. Use this only for Unity builds that include Vulkan support."
+            }
+            UnrealVulkan => {
+                "Request Vulkan with -vulkan. The game must include Vulkan support and allow this startup option."
+            }
+            GodotVulkan => {
+                "Request Vulkan with --rendering-driver vulkan. The Godot project must support this renderer."
+            }
+            GodotLimit => {
+                "Use Godot’s --max-fps option for a whole-number limit. Works at startup only. No live frame data."
+            }
+            UnrealLimit => {
+                "Request t.MaxFPS at launch. Many packaged games ignore console commands. No live control or frame data."
+            }
+        };
+        paragraph(&p, pos2(x, y + 232.), w, detail, TEXT);
+    }
+    let profile = model.profile();
+    let summary = if profile.enabled {
+        format!("Frame limit   ·   {} FPS", format_rate(profile.milli_fps))
+    } else {
+        "Frame limit   ·   Off".to_string()
+    };
+    words(&p, pos2(x, y + 304.), summary, bold(15.), INK);
+    let gap = 7.;
+    let count = PRESETS.len() as f32 + 1.;
+    let width = (w - gap * (count - 1.)) / count;
+    for (i, rate) in std::iter::once(0).chain(PRESETS).enumerate() {
+        let label = if rate == 0 {
+            "Off".to_string()
+        } else {
+            rate.to_string()
+        };
+        let kind = if profile.request() == rate * 1000 {
+            Kind::Dark
+        } else {
+            Kind::Pale
+        };
+        if button(
+            ui,
+            rect(x + i as f32 * (width + gap), y + 324., width, 37.),
+            &label,
+            None,
+            kind,
+            true,
+        )
+        .clicked()
+        {
+            if rate == 0 {
+                model.set(Profile {
+                    enabled: false,
+                    ..profile
+                });
+            } else {
+                model.rate(rate * 1000);
+            }
+        }
+    }
+    let invalid = model.mode().arguments(model.profile().request()).err();
+    let disabled = !model.mode().live() && !model.profile().enabled;
+    if let Some(message) = &model.setup_error {
+        paragraph(&p, pos2(x, y + 379.), w, message, AMBER);
+    } else {
+        words(
+            &p,
+            pos2(x, y + 391.),
+            "Use only in permitted offline games without anti-cheat.",
+            bold(14.),
+            AMBER,
+        );
+        paragraph(
+            &p,
+            pos2(x, y + 410.),
+            w,
+            if model.steam_waiting() {
+                "Steam lists this title as running. Choose Later to save without launching another copy."
+            } else if disabled {
+                "Choose a limit to request when the game starts."
+            } else if invalid.is_some() {
+                "This option needs a whole-number FPS value."
+            } else {
+                "For a custom rate, edit the number on the dashboard."
+            },
+            TEXT,
+        );
+    }
+    line(&p, pos2(x, y + 458.), pos2(r, y + 458.), 1., EDGE);
+    if button(
+        ui,
+        rect(x - 6., y + 477., 106., 40.),
+        "Forget profile",
+        None,
+        Kind::Bare,
+        true,
+    )
+    .on_hover_text("Release the limit and remove the saved profile. Leave the game running.")
+    .clicked()
+    {
+        model.forget_game();
+        return;
+    }
+    if running {
+        if button(
+            ui,
+            rect(r - 116., y + 477., 116., 40.),
+            "Done",
+            Some(Glyph::Check),
+            Kind::Dark,
+            true,
+        )
+        .clicked()
+        {
+            ui.close();
+        }
+    } else {
+        if button(
+            ui,
+            rect(r - 267., y + 477., 95., 40.),
+            "Later",
+            None,
+            Kind::Bare,
+            true,
+        )
+        .clicked()
+        {
+            ui.close();
+        }
+        if model.setup_error.is_some() {
+            if button(
+                ui,
+                rect(r - 162., y + 477., 162., 40.),
+                "Check again",
+                Some(Glyph::Reset),
+                Kind::Gold,
+                true,
+            )
+            .clicked()
+            {
+                model.setup_game();
+            }
+        } else if button(
+            ui,
+            rect(r - 162., y + 477., 162., 40.),
+            "Launch game",
+            Some(Glyph::Play),
+            Kind::Dark,
+            model.setup.is_some() && !disabled && invalid.is_none(),
+        )
+        .on_hover_text(format!(
+            "Start {}\n{}",
+            model.active.path.display(),
+            model
+                .mode()
+                .arguments(model.profile().request())
+                .unwrap_or_default()
+                .join(" ")
+        ))
+        .clicked()
+        {
+            model.launch_game();
+        }
+    }
+}

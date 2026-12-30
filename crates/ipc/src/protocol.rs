@@ -1,0 +1,296 @@
+use crate::{FrameSource, Interval, queue::Receiver};
+use std::io::{self, ErrorKind};
+
+pub(crate) const CAPACITY: usize = 512;
+pub(crate) const HEADER: usize = 20;
+pub(crate) const SAMPLE: usize = 8;
+pub(crate) const COMMAND: usize = 8;
+pub(crate) const BUFFER: usize = HEADER + CAPACITY * SAMPLE;
+const SDK: u32 = u32::from_le_bytes(*b"FPP2");
+const ADDON: u32 = u32::from_le_bytes(*b"FPA2");
+const GRAPHICS: u32 = u32::from_le_bytes(*b"FPG2");
+
+pub(crate) fn valid(rate: u32) -> bool {
+    rate == 0 || (10_000..=1_000_000).contains(&rate)
+}
+
+fn read(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn write(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+pub(crate) fn command(request: u32) -> [u8; COMMAND] {
+    let mut bytes = [0; COMMAND];
+    write(&mut bytes, 0, SDK);
+    write(&mut bytes, 4, request);
+    bytes
+}
+
+pub(crate) fn parse_command(bytes: &[u8; COMMAND]) -> io::Result<u32> {
+    let rate = read(bytes, 4);
+    if read(bytes, 0) != SDK || !valid(rate) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(rate)
+}
+
+/// Incoming packets contain only fixed-width little-endian integers. In the
+/// add-on format the SDK ceiling field is replaced by a known graphics API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub(crate) source: FrameSource,
+    pub(crate) ceiling: u32,
+    pub(crate) acknowledged: u32,
+    pub(crate) count: usize,
+    pub(crate) dropped: u32,
+}
+
+pub(crate) fn prepare(
+    buffer: &mut [u8; BUFFER],
+    samples: &mut Receiver,
+    source: FrameSource,
+    ceiling: u32,
+    acknowledged: u32,
+) -> usize {
+    let (tag, field) = if let Some(api) = source.graphics_api() {
+        // The maximum ceiling fits in 20 bits. The top byte carries the API.
+        (GRAPHICS, (api << 24) | ceiling)
+    } else if source == FrameSource::Sdk {
+        (SDK, ceiling)
+    } else {
+        (ADDON, source as u32)
+    };
+    write(buffer, 0, tag);
+    write(buffer, 4, field);
+    write(buffer, 8, acknowledged);
+    let mut end = HEADER;
+    // Limit the number of pops too, even if a producer is concurrently
+    // filling the queue with intervals from a superseded command.
+    for _ in 0..CAPACITY {
+        let Some((request, sample)) = samples.pop() else {
+            break;
+        };
+        if request == acknowledged {
+            write(buffer, end, sample.duration_us);
+            write(buffer, end + 4, sample.wait_us);
+            end += SAMPLE;
+        }
+    }
+    write(buffer, 12, ((end - HEADER) / SAMPLE) as u32);
+    write(buffer, 16, samples.take_drops());
+    end
+}
+
+impl Report {
+    pub(crate) fn decode(header: &[u8; HEADER], expected: u32) -> io::Result<Self> {
+        let field = read(header, 4);
+        let (source, ceiling) = match read(header, 0) {
+            SDK if valid(field) => (FrameSource::Sdk, field),
+            GRAPHICS if valid(field & 0x00ff_ffff) => (
+                FrameSource::graphics_dll(field >> 24).ok_or(ErrorKind::InvalidData)?,
+                field & 0x00ff_ffff,
+            ),
+            ADDON => (
+                match field {
+                    9 => FrameSource::Direct3D9,
+                    10 => FrameSource::Direct3D10,
+                    11 => FrameSource::Direct3D11,
+                    12 => FrameSource::Direct3D12,
+                    13 => FrameSource::OpenGL,
+                    14 => FrameSource::Vulkan,
+                    15 => FrameSource::VulkanLayer,
+                    24 => FrameSource::GodotD3D12,
+                    25 => FrameSource::GodotOpenGl,
+                    26 => FrameSource::DxgiProxy,
+                    27 => FrameSource::DxgiInjection,
+                    28 => FrameSource::D3d8Injection,
+                    29 => FrameSource::D3d9Injection,
+                    30 => FrameSource::OpenGlInjection,
+                    _ => return Err(ErrorKind::InvalidData.into()),
+                },
+                0,
+            ),
+            _ => return Err(ErrorKind::InvalidData.into()),
+        };
+        let acknowledged = read(header, 8);
+        let count = read(header, 12) as usize;
+        if !valid(acknowledged) || acknowledged != expected || count > CAPACITY {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(Self {
+            source,
+            ceiling,
+            acknowledged,
+            count,
+            dropped: read(header, 16),
+        })
+    }
+
+    pub(crate) fn decode_samples<'a>(
+        &self,
+        bytes: &[u8],
+        out: &'a mut [Interval; CAPACITY],
+    ) -> io::Result<&'a [Interval]> {
+        if bytes.len() != self.count * SAMPLE {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        for (slot, pair) in out.iter_mut().zip(bytes.as_chunks::<SAMPLE>().0) {
+            let duration_us = read(pair, 0);
+            let wait_us = read(pair, 4);
+            if duration_us == 0
+                || wait_us > duration_us
+                || (self.ceiling == 0 && self.acknowledged == 0 && wait_us != 0)
+            {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            *slot = Interval {
+                duration_us,
+                wait_us,
+            };
+        }
+        Ok(&out[..self.count])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::queue;
+
+    #[test]
+    fn exact_bytes_for_legacy_v2_clients() {
+        let (tx, mut rx) = queue::channel();
+        let mut packet = [0; BUFFER];
+        tx.push(
+            60_000,
+            Interval {
+                duration_us: 16_667,
+                wait_us: 5000,
+            },
+        );
+        let n = prepare(&mut packet, &mut rx, FrameSource::Sdk, 144_000, 60_000);
+        assert_eq!(
+            &packet[..n],
+            b"FPP2\x80\x32\x02\0\x60\xea\0\0\x01\0\0\0\0\0\0\0\x1b\x41\0\0\x88\x13\0\0"
+        );
+        let n = prepare(&mut packet, &mut rx, FrameSource::Vulkan, 0, 0);
+        assert_eq!(&packet[..n], b"FPA2\x0e\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
+    }
+
+    #[test]
+    fn binary_compatibility_with_sdk_and_addons() {
+        let (tx, mut rx) = queue::channel();
+        let mut packet = [0; BUFFER];
+        let mut decoded = [Interval::default(); CAPACITY];
+        for source in [
+            FrameSource::Sdk,
+            FrameSource::Direct3D9,
+            FrameSource::Direct3D10,
+            FrameSource::Direct3D11,
+            FrameSource::Direct3D12,
+            FrameSource::OpenGL,
+            FrameSource::Vulkan,
+            FrameSource::VulkanLayer,
+            FrameSource::GodotD3D12,
+            FrameSource::GodotOpenGl,
+            FrameSource::DxgiProxy,
+            FrameSource::DxgiInjection,
+            FrameSource::D3d8Injection,
+        ] {
+            let ceiling = if source == FrameSource::Sdk {
+                144_000
+            } else {
+                0
+            };
+            let frame = Interval {
+                duration_us: 16_667,
+                wait_us: 13_500,
+            };
+            tx.push(0, frame);
+            tx.push(60_000, frame);
+            let size = prepare(&mut packet, &mut rx, source, ceiling, 60_000);
+            assert_eq!(size, 28);
+            assert_eq!(&packet[..4], if ceiling == 0 { b"FPA2" } else { b"FPP2" });
+            let report = Report::decode(packet[..HEADER].try_into().unwrap(), 60_000).unwrap();
+            assert_eq!(report.source, source);
+            assert_eq!(report.ceiling, ceiling);
+            assert_eq!(report.count, 1);
+            assert_eq!(report.dropped, 0);
+            assert_eq!(
+                report
+                    .decode_samples(&packet[HEADER..size], &mut decoded)
+                    .unwrap(),
+                &[frame]
+            );
+        }
+        assert_eq!(command(60_000), *b"FPP2\x60\xEA\0\0");
+        assert_eq!(parse_command(&command(60_000)).unwrap(), 60_000);
+        assert_eq!(parse_command(&command(0)).unwrap(), 0);
+        assert!(parse_command(&command(1)).is_err());
+        assert!(parse_command(&[0; COMMAND]).is_err());
+    }
+
+    #[test]
+    fn graphics_packets_preserve_api_and_local_ceiling() {
+        let (_, mut rx) = queue::channel();
+        let mut packet = [0; BUFFER];
+        for api in 9..=13 {
+            let source = FrameSource::graphics_dll(api).unwrap();
+            for ceiling in [0, 10_000, 144_000, 1_000_000] {
+                prepare(&mut packet, &mut rx, source, ceiling, 0);
+                assert_eq!(&packet[..4], b"FPG2");
+                assert_eq!(packet[7], api as u8);
+                let report = Report::decode(packet[..HEADER].try_into().unwrap(), 0).unwrap();
+                assert_eq!((report.source, report.ceiling), (source, ceiling));
+            }
+        }
+        let mut h = [0; HEADER];
+        write(&mut h, 0, GRAPHICS);
+        for invalid in [
+            0,
+            8 << 24,
+            14 << 24,
+            (12 << 24) | 9999,
+            (13 << 24) | 1_000_001,
+        ] {
+            write(&mut h, 4, invalid);
+            assert!(Report::decode(&h, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_inconsistent_headers_and_payloads() {
+        let mut h = [0u8; HEADER];
+        assert!(Report::decode(&h, 0).is_err());
+        write(&mut h, 0, ADDON);
+        for bad in [0, 8, 16, 20_000, u32::MAX] {
+            write(&mut h, 4, bad);
+            assert!(Report::decode(&h, 0).is_err());
+        }
+        write(&mut h, 0, SDK);
+        for invalid in [1, 9999, 1_000_001] {
+            write(&mut h, 4, invalid);
+            assert!(Report::decode(&h, 0).is_err());
+        }
+        write(&mut h, 4, 0);
+        assert!(Report::decode(&h, 60_000).is_err());
+        write(&mut h, 12, 513);
+        assert!(Report::decode(&h, 0).is_err());
+        write(&mut h, 12, 1);
+        let report = Report::decode(&h, 0).unwrap();
+        let mut samples = [Interval::default(); CAPACITY];
+        let mut payload = [0; SAMPLE];
+        assert!(report.decode_samples(&payload[1..], &mut samples).is_err());
+        assert!(report.decode_samples(&payload, &mut samples).is_err());
+        write(&mut payload, 0, 1000);
+        write(&mut payload, 4, 1001);
+        assert!(report.decode_samples(&payload, &mut samples).is_err());
+        write(&mut payload, 4, 1);
+        assert!(report.decode_samples(&payload, &mut samples).is_err());
+        write(&mut payload, 4, 0);
+        assert!(report.decode_samples(&payload, &mut samples).is_ok());
+    }
+}

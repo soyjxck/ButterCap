@@ -1,0 +1,16 @@
+[package]
+name = "buttercap-native"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+build = "../../resources.rs"
+
+[build-dependencies]
+winresource = "0.1.34"
+
+[lib]
+name = "ButterCapNative"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+buttercap-limiter = { path = "../limiter" }

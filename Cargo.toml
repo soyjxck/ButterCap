@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+default-members = ["crates/app", "crates/orbit", "crates/vulkan", "crates/directx", "crates/opengl", "crates/dxgi-proxy", "crates/native", "crates/ipc", "crates/limiter"]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+license = "MIT"
+authors = ["ButterCap contributors"]
+
+[profile.release]
+opt-level = 2
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev]
+debug = 0
+

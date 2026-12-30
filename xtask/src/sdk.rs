@@ -1,0 +1,91 @@
+//! Exercise the exported ABI just as a third-party render loop would.
+use anyhow::{Context, Result, ensure};
+use buttercap_ipc::{FrameSource, Host};
+use libloading::Library;
+use std::{
+    env,
+    ffi::c_void,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub fn run(path: &Path) -> Result<()> {
+    let host = Host::new().context("Close ButterCap before testing its SDK")?;
+    // SAFETY: This test uses our own freshly built DLL at a fixed absolute
+    // path. The function types match crates/native and all calls are serial.
+    // The DLL stays loaded through the corresponding fp_destroy.
+    unsafe {
+        let module =
+            Library::new(path).with_context(|| format!("Unable to load {}", path.display()))?;
+        let create = module.get::<extern "C" fn(u32) -> *mut c_void>(b"fp_create")?;
+        let wait = module.get::<unsafe extern "C" fn(*mut c_void) -> u32>(b"fp_wait")?;
+        let reset = module.get::<unsafe extern "C" fn(*mut c_void)>(b"fp_reset")?;
+        let destroy = module.get::<unsafe extern "C" fn(*mut c_void)>(b"fp_destroy")?;
+        ensure!(
+            create(1).is_null() && wait(std::ptr::null_mut()) == 0,
+            "Invalid value accepted"
+        );
+        let instance = create(60_000);
+        ensure!(!instance.is_null(), "fp_create failed");
+        let result = (|| -> Result<()> {
+            let path = env::current_exe()?;
+            for (request, effective) in [
+                (0, 60_000),
+                (30_000, 30_000),
+                (90_000, 60_000),
+                (0, 60_000),
+                (24_000, 24_000),
+            ] {
+                host.set_limit(&path, request);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    ensure!(Instant::now() < deadline, "SDK request {request} timed out");
+                    let applied = wait(instance);
+                    let Some(session) = host
+                        .sessions()
+                        .into_iter()
+                        .find(|s| s.pid == std::process::id())
+                    else {
+                        continue;
+                    };
+                    ensure!(session.source == FrameSource::Sdk && session.ceiling == 60_000);
+                    let reading = session.read(request);
+                    if applied != effective || !reading.applied || reading.frames.samples.len() < 10
+                    {
+                        continue;
+                    }
+                    let measured = reading.frames.fps;
+                    let fps = f64::from(effective) / 1000.0;
+                    ensure!(
+                        measured > fps * 0.75 && measured <= fps * 1.04,
+                        "SDK measured {measured} at {fps}"
+                    );
+                    let mut csv = Vec::new();
+                    reading
+                        .frames
+                        .write_csv(&mut csv, request, session.ceiling)?;
+                    ensure!(
+                        String::from_utf8(csv)?.lines().count() == reading.frames.samples.len() + 1
+                    );
+                    println!(
+                        "SDK request {request} milli-FPS, effective {fps}, measured {measured:.2} FPS"
+                    );
+                    break;
+                }
+                reset(instance);
+            }
+            drop(host);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while wait(instance) != 60_000 {
+                ensure!(Instant::now() < deadline, "SDK retained the remote cap");
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(())
+        })();
+        destroy(instance);
+        result?;
+    }
+    println!("PASS SDK exports, local ceiling, live profile, CSV, shutdown");
+    Ok(())
+}

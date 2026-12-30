@@ -1,0 +1,119 @@
+//! Exercise the actual user-facing Vulkan launch flow with a private renderer.
+//! The verification folder needs neither an installed game nor any add-on.
+use crate::{X64, cargo};
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub fn run(root: &Path) -> Result<()> {
+    let verification = root.join("artifacts/verification");
+    fs::create_dir_all(&verification)?;
+    cargo(
+        root,
+        "build",
+        X64,
+        &[
+            "-p",
+            "buttercap-orbit",
+            "-p",
+            "buttercap-graphics-test",
+            "-p",
+            "buttercap-vulkan",
+            "-p",
+            "buttercap-directx",
+            "-p",
+            "buttercap-opengl",
+        ],
+    )?;
+    cargo(
+        root,
+        "build",
+        X64,
+        &["-p", "buttercap-app", "--features", "verification"],
+    )?;
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = verification.join(format!("desktop-{stamp}"));
+    let game = dir.join("game");
+    fs::create_dir(&dir)?;
+    fs::create_dir(&game)?;
+    fs::create_dir(dir.join("dx"))?;
+    crate::package::stage_graphics(root, &dir, 64)?;
+    crate::package::stage_layer(root, &dir, 64)?;
+    println!("Desktop check  {}", dir.display());
+    let bin = root.join("artifacts/rust").join(X64).join("release");
+    for (source, destination) in [
+        ("ButterCap.exe", "ButterCap.exe"),
+        ("ButterCapDemo.exe", "ButterCapDemo.exe"),
+        ("vulkan_test.exe", "game/LocalGraphicsTest.exe"),
+        ("graphics_test.exe", "dx/DirectXGame.exe"),
+    ] {
+        fs::copy(bin.join(source), dir.join(destination))?;
+    }
+    // Keep the default Cargo output free of automation, including on test failure.
+    cargo(root, "build", X64, &["-p", "buttercap-app"])?;
+    let mut instance = Command::new(dir.join("ButterCap.exe"))
+        .arg("--verify")
+        .current_dir(&dir)
+        .env("TEMP", &dir)
+        .env("TMP", &dir)
+        .spawn()
+        .context("Desktop verification could not start")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(65);
+    let status = loop {
+        if let Some(exit) = instance.try_wait()? {
+            break exit;
+        }
+        if std::time::Instant::now() >= deadline {
+            // Only the disposable UI child spawned by this check is affected.
+            instance.kill()?;
+            instance.wait()?;
+            anyhow::bail!("Desktop test timed out. See {}", dir.display());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    };
+    let report = fs::read_to_string(dir.join("report.txt")).context("Missing test report")?;
+    print!("{report}");
+    ensure!(
+        status.success() && report.lines().last() == Some("PASS"),
+        "Desktop check failed with {status}"
+    );
+    let profiles: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("profiles.json"))?)?;
+    let entries = profiles["Profiles"]
+        .as_array()
+        .context("Profiles missing")?;
+    ensure!(
+        entries.len() == 3
+            && profiles["OrbitOpenGL"] == true
+            && entries.iter().any(|p| p["MilliFps"] == 30_000
+                && p["Enabled"] == true
+                && p["LaunchMode"] == "Integrated")
+            && entries.iter().any(|p| p["MilliFps"] == 30_000
+                && p["Enabled"] == true
+                && p["LaunchMode"] == "Vulkan")
+            && entries
+                .iter()
+                .any(|p| p["MilliFps"] == 59_940 && p["Enabled"] == false),
+        "Profile persistence failed"
+    );
+    let csv = fs::read_to_string(dir.join("Orbit.csv"))?;
+    ensure!(
+        csv.lines().count() > 20 && csv.lines().skip(1).all(|row| row.contains(",117,144,")),
+        "Unexpected frozen CSV contents"
+    );
+    ensure!(
+        game.join("intervals-us.txt").is_file() && fs::read_dir(&game)?.count() == 2,
+        "Only the renderer and its own timing log belong in the test game directory"
+    );
+    let dx = dir.join("dx");
+    ensure!(
+        dx.join("intervals-us.txt").is_file() && fs::read_dir(&dx)?.count() == 2,
+        "The integrated game's directory changed unexpectedly"
+    );
+    println!("Verified profile persistence, Vulkan and DirectX launches, both Orbit DLLs and CSV");
+    Ok(())
+}

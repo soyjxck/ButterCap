@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install stable Rust and Windows targets
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+
+      - name: Build and verify release archives
+        shell: pwsh
+        run: cargo xtask package
+
+      - name: Create SHA-256 checksums
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem artifacts -File -Filter "ButterCap-*.zip" | Sort-Object Name)
+          if ($archives.Count -ne 3) { throw "Expected the Windows, Godot and source archives." }
+          $lines = foreach ($archive in $archives) {
+            $hash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($archive.Name)"
+          }
+          [System.IO.File]::WriteAllLines(
+            (Join-Path (Get-Location) "artifacts/SHA256SUMS.txt"),
+            [string[]]$lines,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+      - name: Install GitHub CLI if needed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+            choco install gh --yes --no-progress
+          }
+
+      - name: Publish release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = @(Get-ChildItem artifacts -File -Filter "ButterCap-*.zip" | Sort-Object Name | ForEach-Object FullName)
+          $assets += Join-Path (Get-Location) "artifacts/SHA256SUMS.txt"
+          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --title $env:GITHUB_REF_NAME --generate-notes

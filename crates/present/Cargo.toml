@@ -1,0 +1,11 @@
+[package]
+name = "buttercap-present"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+load = ["dep:libloading"]
+
+[target.'cfg(windows)'.dependencies]
+libloading = { version = "0.8.9", optional = true }

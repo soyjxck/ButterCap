@@ -1,0 +1,29 @@
+[package]
+name = "buttercap-dxgi-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../resources.rs"
+
+[features]
+runtime-diagnostics = []
+
+[build-dependencies]
+winresource = "0.1.34"
+
+[lib]
+name = "ButterCapDxgiProxy"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+buttercap-ipc = { path = "../ipc" }
+buttercap-limiter = { path = "../limiter" }
+minhook = "0.9.0"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

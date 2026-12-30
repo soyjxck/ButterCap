@@ -1,0 +1,22 @@
+[package]
+name = "buttercap-opengl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../resources.rs"
+
+[build-dependencies]
+winresource = "0.1.34"
+
+[lib]
+name = "ButterCapOpenGL"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+buttercap-limiter = { path = "../limiter" }
+buttercap-present = { path = "../present" }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
+] }

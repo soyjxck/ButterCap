@@ -1,0 +1,9 @@
+/artifacts/
+/target/
+/out/
+/.vs/
+*.user
+*.suo
+*.pdb
+profiles.json
+profiles.json.*.tmp

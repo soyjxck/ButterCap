@@ -1,0 +1,15 @@
+[package]
+name = "buttercap-limiter"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+buttercap-ipc = { path = "../ipc" }
+buttercap-present = { path = "../present" }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+] }

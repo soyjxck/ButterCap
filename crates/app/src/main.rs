@@ -1,0 +1,69 @@
+#![windows_subsystem = "windows"]
+#![allow(non_snake_case)]
+
+mod chart;
+mod dialogs;
+mod platform;
+mod running;
+mod state;
+mod steam;
+mod theme;
+mod ui;
+#[cfg(feature = "verification")]
+mod verification;
+
+use eframe::egui;
+use std::sync::Arc;
+
+const ICON: &[u8] = include_bytes!("../../../assets/ButterCap.ico");
+
+fn main() {
+    if let Err(err) = run() {
+        platform::alert(&format!("ButterCap couldn't start.\n\n{err}"));
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let icon = image::load_from_memory_with_format(ICON, image::ImageFormat::Ico)?.into_rgba8();
+    let icon = Arc::new(egui::IconData {
+        width: icon.width(),
+        height: icon.height(),
+        rgba: icon.into_raw(),
+    });
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("ButterCap")
+        .with_icon(icon.clone())
+        .with_inner_size([794., 700.])
+        .with_min_inner_size([684., 598.])
+        .with_decorations(false)
+        .with_resizable(true)
+        .with_drag_and_drop(true);
+    let options = eframe::NativeOptions {
+        viewport,
+        centered: true,
+        persist_window: false,
+        ..Default::default()
+    };
+    let dir = std::env::current_exe()?
+        .parent()
+        .ok_or("No application folder")?
+        .to_owned();
+    let controller = state::Controller::new(dir)?;
+    eframe::run_native(
+        "ButterCap",
+        options,
+        Box::new(move |cc| {
+            let ctx = &cc.egui_ctx;
+            theme::configure(ctx);
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            Ok(Box::new(ui::Desktop::new(
+                controller,
+                ctx.load_texture("ButterCap", image, egui::TextureOptions::LINEAR),
+            )))
+        }),
+    )?;
+    Ok(())
+}

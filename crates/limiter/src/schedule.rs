@@ -1,0 +1,161 @@
+//! Deadline arithmetic without OS calls. One monotonic tick domain per loop.
+
+pub(super) fn valid(rate: u32) -> bool {
+    rate == 0 || (10_000..=1_000_000).contains(&rate)
+}
+
+pub(super) fn effective(request: u32, ceiling: u32) -> u32 {
+    match (request, ceiling) {
+        (0, limit) | (limit, 0) => limit,
+        _ => request.min(ceiling),
+    }
+}
+
+pub(super) struct Schedule {
+    hz: i64,
+    target: u32,
+    due: i64,
+    whole: i64,
+    remainder: u32,
+    fraction: u32,
+}
+
+impl Schedule {
+    pub(super) fn new(hz: i64) -> Self {
+        Self {
+            hz,
+            target: 0,
+            due: 0,
+            whole: 0,
+            remainder: 0,
+            fraction: 0,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.target = 0;
+        self.fraction = 0;
+        self.due = 0;
+    }
+
+    pub(super) fn deadline(&mut self, now: i64, target: u32) -> i64 {
+        if target == 0 || !valid(target) {
+            self.reset();
+            return now;
+        }
+        if target != self.target {
+            self.target = target;
+            self.whole = self.hz * 1000 / i64::from(target);
+            self.remainder = (self.hz * 1000 % i64::from(target)) as u32;
+            self.fraction = 0;
+            self.due = now;
+        }
+        self.due
+    }
+
+    pub(super) fn released(&mut self, actual: i64) {
+        if self.target == 0 {
+            return;
+        }
+        // Keep the original phase through small wake-up errors. After a stall
+        // start a new period so the next frame doesn't rush to catch up.
+        let slack = (self.whole / 8).min(self.hz / 1000);
+        if actual.saturating_sub(self.due) > slack {
+            self.due = actual;
+            self.fraction = 0;
+        }
+        // Carry the sub-tick remainder. With no stalls, the nth deadline is
+        // origin + floor(n * hz * 1000 / target), including fractional FPS.
+        self.fraction += self.remainder;
+        self.due = self.due.saturating_add(self.whole);
+        if self.fraction >= self.target {
+            self.due = self.due.saturating_add(1);
+            self.fraction -= self.target;
+        }
+    }
+}
+
+pub(super) fn microseconds(elapsed: i64, hz: i64) -> u32 {
+    if elapsed <= 0 {
+        return 0;
+    }
+    // Long pauses must not wrap the wire interval. Splitting off the seconds
+    // keeps all products in i64 over the timer's accepted frequency range.
+    let seconds = elapsed / hz;
+    if seconds > 4294 {
+        return u32::MAX;
+    }
+    let us = seconds * 1_000_000 + (elapsed % hz * 1_000_000 + hz / 2) / hz;
+    us.clamp(1, i64::from(u32::MAX)) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_ceiling_is_independent() {
+        for rate in [0, 10_000, 59_940, 1_000_000] {
+            assert!(valid(rate));
+            assert_eq!(effective(rate, 0), rate);
+            assert_eq!(effective(0, rate), rate);
+        }
+        for rate in [1, 9_999, 1_000_001, u32::MAX] {
+            assert!(!valid(rate));
+        }
+        assert_eq!(effective(117_000, 144_000), 117_000);
+        assert_eq!(effective(240_000, 144_000), 144_000);
+    }
+
+    #[test]
+    fn exact_phase_for_integer_and_fractional_rates() {
+        for hz in [10_000_000_i64, 3_579_545] {
+            for rate in [10_000, 23_976, 59_940, 117_000, 120_000, 1_000_000] {
+                let mut schedule = Schedule::new(hz);
+                let origin = 3_000_000_000_001;
+                let mut now = origin;
+                for n in 0..=10_000 {
+                    now = schedule.deadline(now, rate);
+                    assert_eq!(now, origin + n * hz * 1000 / i64::from(rate));
+                    schedule.released(now);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn small_oversleeps_keep_phase_large_ones_rebase() {
+        let mut s = Schedule::new(1_000_000);
+        assert_eq!(s.deadline(100, 100_000), 100);
+        s.released(100);
+        assert_eq!(s.deadline(150, 100_000), 10_100);
+        s.released(10_330);
+        assert_eq!(s.deadline(11_000, 100_000), 20_100);
+        s.released(21_101);
+        assert_eq!(s.deadline(21_101, 100_000), 31_101);
+        s.released(500_000);
+        assert_eq!(s.deadline(500_000, 100_000), 510_000);
+        assert_eq!(s.deadline(500_050, 60_000), 500_050);
+        s.released(500_050);
+        assert_eq!(s.deadline(500_070, 0), 500_070);
+        assert_eq!(s.deadline(500_075, 0), 500_075);
+        assert_eq!(s.deadline(500_080, 60_000), 500_080);
+        s.released(500_080);
+        s.reset();
+        assert_eq!(s.deadline(500_081, 60_000), 500_081);
+        assert_eq!(s.deadline(500_090, 1_000_000), 500_090);
+        s.released(500_090);
+        s.released(501_216);
+        assert_eq!(s.deadline(501_216, 1_000_000), 502_216);
+    }
+
+    #[test]
+    fn interval_conversion_rounds_and_saturates() {
+        assert_eq!(microseconds(-1, 10_000_000), 0);
+        assert_eq!(microseconds(0, 10_000_000), 0);
+        assert_eq!(microseconds(1, 10_000_000), 1);
+        assert_eq!(microseconds(85_475, 10_000_000), 8548);
+        assert_eq!(microseconds(42_949_672_960, 10_000_000), u32::MAX);
+        assert_eq!(microseconds(i64::MAX, 10_000_000), u32::MAX);
+    }
+}
