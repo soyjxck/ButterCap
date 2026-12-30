@@ -1,10 +1,16 @@
+<p align="center">
+  <img src="docs/header.svg" width="100%" alt="ButterCap — frame limiting and live pacing for Windows">
+</p>
+
 <div align="center">
 
-<img src="docs/ButterCap-icon.png" width="88" height="88" alt="">
-
-# ButterCap
-
 **Set an FPS cap for each game and see how evenly the frames arrive.**
+
+[![Latest release](https://img.shields.io/github/v/release/soyjxck/ButterCap?label=release&color=e7b848&labelColor=302108)](https://github.com/soyjxck/ButterCap/releases/latest)
+[![Total downloads](https://img.shields.io/github/downloads/soyjxck/ButterCap/total?label=downloads&color=e7b848&labelColor=302108)](https://github.com/soyjxck/ButterCap/releases)
+[![Windows x64](https://img.shields.io/badge/Windows-x64-e7b848?labelColor=302108)](https://github.com/soyjxck/ButterCap/releases/latest)
+[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-e7b848?labelColor=302108)](Cargo.toml)
+[![MIT license](https://img.shields.io/github/license/soyjxck/ButterCap?color=e7b848&labelColor=302108)](LICENSE)
 
 [**Download for Windows x64**](https://github.com/soyjxck/ButterCap/releases/latest) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/ButterCap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
 
