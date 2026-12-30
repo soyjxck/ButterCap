@@ -74,19 +74,20 @@ impl Desktop {
         }
     }
 
-    fn titlebar(&mut self, ui: &mut Ui, w: f32, maximized: bool) {
+    fn titlebar(&mut self, ui: &mut Ui, w: f32, maximized: bool) -> Option<Theme> {
+        let c = self.model.theme.palette();
         let p = ui.painter().clone();
-        p.rect_filled(rect(0., 0., w, 56.), 0, GOLD);
-        line(&p, pos2(0., 55.5), pos2(w, 55.5), 1., EDGE);
+        p.rect_filled(rect(0., 0., w, 56.), 0, c.bar);
+        line(&p, pos2(0., 55.5), pos2(w, 55.5), 1., c.edge);
         p.image(
             self.logo.id(),
             rect(23., 11., 34., 34.),
             rect(0., 0., 1., 1.),
             Color32::WHITE,
         );
-        words(&p, pos2(66., 28.5), "ButterCap", bold(20.), INK);
+        words(&p, pos2(66., 28.5), "ButterCap", bold(20.), c.text);
         let bar = ui.interact(
-            rect(5., 5., w - 378., 50.),
+            rect(5., 5., w - 486., 50.),
             ui.id().with("drag"),
             Sense::click_and_drag(),
         );
@@ -95,13 +96,18 @@ impl Desktop {
         } else if bar.drag_started() {
             ui.ctx().send_viewport_cmd(Window::StartDrag);
         }
+        let next_theme = self.model.theme.menu(ui, rect(w - 478., 10., 102., 36.));
         let count = self.model.running_games.len();
-        if button(
+        if c.button(
             ui,
             rect(w - 369., 10., 136., 36.),
             "Attach",
             Some(Glyph::Game),
-            if count == 0 { Kind::Pale } else { Kind::Dark },
+            if count == 0 {
+                Kind::Secondary
+            } else {
+                Kind::Strong
+            },
             true,
         )
         .on_hover_text(format!("Running games ({count})  ·  Ctrl+R"))
@@ -111,7 +117,7 @@ impl Desktop {
         }
         if count > 0 {
             let at = pos2(w - 248., 28.);
-            p.circle_filled(at, 10., GOLD);
+            p.circle_filled(at, 10., c.on_selected);
             middle(
                 &p,
                 at,
@@ -121,23 +127,31 @@ impl Desktop {
                     count.to_string()
                 },
                 bold(11.),
-                INK,
+                c.selected,
             );
         }
-        if button(
+        if c.button(
             ui,
             rect(w - 228., 10., 81., 36.),
-            "Guide",
-            Some(Glyph::Help),
-            Kind::Bare,
+            if self.model.updates.available() {
+                "Update"
+            } else {
+                "Guide"
+            },
+            (!self.model.updates.available()).then_some(Glyph::Help),
+            if self.model.updates.available() {
+                Kind::Strong
+            } else {
+                Kind::Bare
+            },
             true,
         )
-        .on_hover_text("Using ButterCap  ·  F1")
+        .on_hover_text("Guide and updates  ·  F1")
         .clicked()
         {
             self.model.panel = Panel::Guide;
         }
-        line(&p, pos2(w - 139., 18.), pos2(w - 139., 38.), 1., BORDER);
+        line(&p, pos2(w - 139., 18.), pos2(w - 139., 38.), 1., c.outline);
         let zoom = if maximized {
             ("Restore", Glyph::Restore)
         } else {
@@ -147,7 +161,7 @@ impl Desktop {
             .into_iter()
             .enumerate()
         {
-            if button(
+            if c.button(
                 ui,
                 rect(w - 130. + i as f32 * 41.5, 7., 40., 42.),
                 name,
@@ -164,30 +178,36 @@ impl Desktop {
                 });
             }
         }
+        next_theme
     }
 
     fn target(&mut self, ui: &mut Ui, w: f32, owner: HWND) {
+        let c = self.model.theme.palette();
         let model = &mut self.model;
         let p = ui.painter().clone();
         let bounds = rect(24., 76., w - 344., 63.);
         let active = &model.active;
-        let pick = action(
-            ui,
-            "choose target",
-            bounds,
-            &format!("Select application, {}", active.title()),
-            true,
-        );
+        let pick = action(ui, "choose target", bounds, true, || {
+            WidgetInfo::labeled(
+                WidgetType::ComboBox,
+                true,
+                format!("Select application, {}", active.title()),
+            )
+        });
         let open = Popup::is_id_open(ui.ctx(), Id::new("targets menu"));
-        let border = if pick.hovered() || open { BORDER } else { EDGE };
+        let border = if pick.hovered() || open {
+            c.trace
+        } else {
+            c.edge
+        };
         p.rect(
             bounds,
             11,
-            CARD,
+            c.surface,
             Stroke::new(1_f32, border),
             StrokeKind::Inside,
         );
-        p.rect_filled(rect(36., 87.5, 39., 39.), 10, GOLD);
+        p.rect_filled(rect(36., 87.5, 39., 39.), 10, c.well);
         icon(
             &p,
             pos2(55.5, 107.),
@@ -196,35 +216,35 @@ impl Desktop {
             } else {
                 Glyph::Game
             },
-            INK,
+            c.trace,
         );
         clipped(
             &p,
             rect(86., 87., bounds.width() - 102., 24.),
             &active.title(),
             bold(16.),
-            INK,
+            c.text,
         );
         clipped(
             &p,
             rect(86., 109., bounds.width() - 102., 19.),
             &model.detail(active),
             body(12.5),
-            TEXT,
+            c.secondary,
         );
-        icon(&p, pos2(bounds.right() - 23., 107.5), Glyph::Down, TEXT);
-        focus(&p, &pick, 11);
+        icon(
+            &p,
+            pos2(bounds.right() - 23., 107.5),
+            Glyph::Down,
+            c.secondary,
+        );
+        c.focus(&p, &pick, 11);
         let pick = pick.on_hover_text(format!("Select an application\n{}", active.path.display()));
         let mut next = None;
         Popup::menu(&pick)
             .id(Id::new("targets menu"))
             .width(bounds.width())
-            .frame(
-                Frame::popup(ui.style())
-                    .inner_margin(6)
-                    .fill(CARD)
-                    .corner_radius(12),
-            )
+            .frame(Frame::popup(ui.style()).inner_margin(6).corner_radius(11))
             .show(|ui| {
                 ui.set_min_width(bounds.width() - 12.);
                 ScrollArea::vertical()
@@ -251,7 +271,7 @@ impl Desktop {
                                 p.rect_filled(
                                     row,
                                     8,
-                                    if response.hovered() { GOLD } else { LIGHT },
+                                    if response.hovered() { c.hover } else { c.well },
                                 );
                             }
                             let l = row.left() + 14.;
@@ -260,24 +280,26 @@ impl Desktop {
                                 rect(l, row.top() + 4., row.width() - 48., 23.),
                                 &target.title(),
                                 bold(15.),
-                                INK,
+                                c.text,
                             );
                             clipped(
                                 p,
                                 rect(l, row.top() + 26., row.width() - 48., 20.),
                                 &model.detail(target),
                                 body(12.),
-                                TEXT,
+                                c.secondary,
                             );
                             if selected {
                                 icon(
                                     p,
                                     pos2(row.right() - 19., row.center().y),
                                     Glyph::Check,
-                                    INK,
+                                    c.text,
                                 );
                             }
+                            c.focus(p, &response, 8);
                             if response
+                                .on_hover_cursor(CursorIcon::PointingHand)
                                 .on_hover_text(target.path.display().to_string())
                                 .clicked()
                             {
@@ -298,12 +320,12 @@ impl Desktop {
                 } else {
                     "Stop demo"
                 };
-                if button(
+                if c.button(
                     ui,
                     second,
                     label,
                     Some(Glyph::Stop),
-                    Kind::Pale,
+                    Kind::Secondary,
                     !model.stopping,
                 )
                 .clicked()
@@ -311,69 +333,84 @@ impl Desktop {
                     model.toggle_demo(owner);
                 }
             } else {
-                let start = rect(second.left(), second.top(), 95., second.height());
-                if button(ui, start, "Start demo", None, Kind::Pale, true).clicked() {
+                p.rect(
+                    second,
+                    11,
+                    c.surface,
+                    Stroke::new(1_f32, c.edge),
+                    StrokeKind::Inside,
+                );
+                let split = second.right() - 40.;
+                line(
+                    &p,
+                    pos2(split, second.top() + 15.),
+                    pos2(split, second.bottom() - 15.),
+                    1.,
+                    c.edge,
+                );
+                let start = second.with_max_x(split).shrink(3.);
+                if c.button(ui, start, "Start demo", None, Kind::Bare, true)
+                    .clicked()
+                {
                     model.toggle_demo(owner);
                 }
-                let chooser = button(
-                    ui,
-                    rect(second.left() + 100., second.top(), 38., second.height()),
-                    "Demo renderer",
-                    Some(Glyph::Down),
-                    Kind::Pale,
-                    true,
-                )
-                .on_hover_text("Choose Direct3D 11 or OpenGL for Orbit");
+                let chooser = c
+                    .button(
+                        ui,
+                        second.with_min_x(split).shrink(3.),
+                        "Demo renderer",
+                        Some(Glyph::Down),
+                        Kind::Bare,
+                        true,
+                    )
+                    .on_hover_text("Choose Direct3D 11 or OpenGL for Orbit");
                 Popup::menu(&chooser)
                     .id(Id::new("orbit renderer"))
                     .width(174.)
                     .frame(
                         Frame::popup(ui.style())
                             .inner_margin(6)
-                            .fill(CARD)
+                            .fill(c.surface)
                             .corner_radius(12),
                     )
                     .show(|ui| {
                         for (gl, label) in [(false, "Direct3D 11"), (true, "OpenGL")] {
                             let (row, _) = ui.allocate_exact_size(vec2(162., 36.), Sense::hover());
-                            let kind = if model.orbit_gl() == gl {
-                                Kind::Dark
-                            } else {
-                                Kind::Pale
-                            };
-                            if button(ui, row, label, None, kind, true).clicked() {
+                            let kind = Kind::Choice(model.orbit_gl() == gl);
+                            if c.button(ui, row, label, None, kind, true).clicked() {
                                 model.set_orbit_gl(gl);
                                 ui.close();
                             }
                         }
                     });
             }
-        } else if button(
-            ui,
-            second,
-            if model.running() {
-                "Game setup"
-            } else {
-                "Play options"
-            },
-            Some(if model.running() {
-                Glyph::Game
-            } else {
-                Glyph::Play
-            }),
-            Kind::Pale,
-            true,
-        )
-        .clicked()
+        } else if c
+            .button(
+                ui,
+                second,
+                if model.running() {
+                    "Game setup"
+                } else {
+                    "Play options"
+                },
+                Some(if model.running() {
+                    Glyph::Game
+                } else {
+                    Glyph::Play
+                }),
+                Kind::Secondary,
+                true,
+            )
+            .clicked()
         {
             model.setup_game();
         }
-        if button(
+        if c.button(
             ui,
             rect(w - 162., 76., 138., 63.),
             "Add game",
             Some(Glyph::Plus),
-            Kind::Gold,
+            Kind::Primary,
             true,
         )
         .on_hover_text("Select a game EXE or drop it here  ·  Ctrl+O")
@@ -384,15 +421,16 @@ impl Desktop {
     }
 
     fn limit(&mut self, ui: &mut Ui, w: f32) {
+        let c = self.model.theme.palette();
         let p = ui.painter().clone();
         let model = &mut self.model;
         let profile = model.profile();
         let ceiling = model.active.ceiling();
         let effective = profile.effective(ceiling);
-        card(&p, rect(24., 154., w - 48., 143.));
-        let title = words(&p, pos2(46., 187.), "Frame limit", bold(18.), INK);
+        c.card(&p, rect(24., 154., w - 48., 143.));
+        let title = words(&p, pos2(46., 187.), "Frame limit", bold(18.), c.text);
         let x = title.right() + 16.;
-        line(&p, pos2(x, 180.), pos2(x, 196.), 1., EDGE);
+        line(&p, pos2(x, 180.), pos2(x, 196.), 1., c.edge);
         let msg = match (effective, profile.enabled) {
             _ if model.detached() => "Detached  ·  Editing saved limit".into(),
             _ if model.steam_waiting() => "Steam  ·  No live connection".into(),
@@ -407,7 +445,13 @@ impl Desktop {
                 period_ms(rate)
             ),
         };
-        words(&p, pos2(x + 15., 188.), msg, body(13.), TEXT);
+        clipped(
+            &p,
+            rect(x + 15., 174., w - x - 152., 28.),
+            &msg,
+            body(13.5),
+            c.secondary,
+        );
 
         let toggle = rect(w - 130., 166., 88., 43.);
         let response = ui
@@ -420,15 +464,24 @@ impl Desktop {
             pos2(w - 103., 188.),
             Align2::RIGHT_CENTER,
             if profile.enabled { "On" } else { "Off" },
-            body(15.),
-            TEXT,
+            bold(14.),
+            if profile.enabled { c.text } else { c.secondary },
         );
         let track = rect(w - 93., 175., 46., 25.);
         p.rect(
             track,
             13,
-            if profile.enabled { INK } else { LIGHT },
-            Stroke::new(1_f32, if response.hovered() { INK } else { TEXT }),
+            if profile.enabled { c.selected } else { c.well },
+            Stroke::new(
+                1_f32,
+                if response.hovered() {
+                    c.trace
+                } else if profile.enabled {
+                    c.selected
+                } else {
+                    c.outline
+                },
+            ),
             StrokeKind::Inside,
         );
         p.circle_filled(
@@ -437,9 +490,13 @@ impl Desktop {
                 track.center().y,
             ),
             8.3,
-            if profile.enabled { GOLD } else { TEXT },
+            if profile.enabled {
+                c.on_selected
+            } else {
+                c.secondary
+            },
         );
-        focus(&p, &response, 13);
+        c.focus(&p, &response, 13);
         if response
             .on_hover_text(if model.mode().live() {
                 "Enable or release this profile’s limit"
@@ -459,16 +516,16 @@ impl Desktop {
         let confirmed = focused && ui.input(|i| i.key_pressed(Key::Enter));
         let invalid = focused && parse_rate(&model.edit).is_none();
         let color = if invalid {
-            AMBER
+            c.warning
         } else if focused {
-            INK
+            c.trace
         } else {
-            BORDER
+            c.outline
         };
         p.rect(
             field,
-            12,
-            CREAM,
+            10,
+            c.input,
             Stroke::new(if focused { 1.7_f32 } else { 1_f32 }, color),
             StrokeKind::Inside,
         );
@@ -477,7 +534,7 @@ impl Desktop {
         } else {
             28.
         });
-        let editor = rect(90., 223., 119., 48.);
+        let editor = rect(93., 223., 114., 48.);
         let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(editor));
         let mut edit = TextEdit::singleline(&mut model.edit)
             .id(edit_id())
@@ -485,7 +542,7 @@ impl Desktop {
             .frame(false)
             .margin(0)
             .char_limit(8)
-            .text_color(if invalid { AMBER } else { INK })
+            .text_color(if invalid { c.warning } else { c.text })
             .min_size(editor.size())
             .desired_width(editor.width())
             .horizontal_align(Align::Center)
@@ -497,7 +554,7 @@ impl Desktop {
             pos2((editor.center().x + width / 2. + 8.).min(210.), 248.5),
             "FPS",
             bold(12.),
-            TEXT,
+            c.secondary,
         );
         if model.focus_edit || edit.response.gained_focus() {
             model.focus_edit = false;
@@ -538,7 +595,7 @@ impl Desktop {
                 profile.milli_fps < MAX,
             ),
         ] {
-            let b = button(
+            let b = c.button(
                 ui,
                 rect(x, 224., 42., 46.),
                 name,
@@ -574,12 +631,12 @@ impl Desktop {
         for (i, value) in PRESETS.into_iter().enumerate() {
             let active = profile.enabled && profile.milli_fps == value * 1000;
             let bounds = rect(303. + i as f32 * (width + 6.), 226., width, 42.);
-            if button(
+            if c.button(
                 ui,
                 bounds,
                 &value.to_string(),
                 None,
-                if active { Kind::Dark } else { Kind::Preset },
+                Kind::Choice(active),
                 true,
             )
             .on_hover_text(format!(
@@ -594,6 +651,7 @@ impl Desktop {
     }
 
     fn footer(&self, ui: &mut Ui, w: f32, h: f32) {
+        let c = self.model.theme.palette();
         let model = &self.model;
         let p = ui.painter();
         let issue = model.issue();
@@ -615,7 +673,7 @@ impl Desktop {
             Align2::RIGHT_CENTER,
             summary,
             body(12.5),
-            TEXT,
+            c.secondary,
         );
         let message = issue.as_deref().unwrap_or_else(|| {
             if model.frozen {
@@ -655,14 +713,18 @@ impl Desktop {
             }
         });
         let left = rect(27., h - 40., right.left() - 42., 32.);
-        clipped(
+        let elided = clipped(
             p,
             left,
             message,
             body(12.5),
-            if issue.is_some() { AMBER } else { TEXT },
+            if issue.is_some() {
+                c.warning
+            } else {
+                c.secondary
+            },
         );
-        if issue.is_some() {
+        if elided || issue.is_some() {
             ui.interact(left, ui.id().with("notification"), Sense::hover())
                 .on_hover_text(message);
         }
@@ -680,12 +742,13 @@ impl Desktop {
             return;
         }
         self.keyboard(ctx, owner);
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(BUTTER))
+        let c = self.model.theme.palette();
+        let next_theme = CentralPanel::default()
+            .frame(Frame::NONE.fill(c.canvas))
             .show(ctx, |ui| {
                 let size = ui.max_rect().size();
                 let (w, h) = (size.x.max(684.), size.y.max(598.));
-                self.titlebar(ui, w, maximized);
+                let next_theme = self.titlebar(ui, w, maximized);
                 self.target(ui, w, owner);
                 self.limit(ui, w);
                 chart::show(
@@ -699,21 +762,41 @@ impl Desktop {
                     resize(ctx, w, h);
                 }
                 if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-                    ui.painter().rect_filled(
-                        rect(0., 0., w, h),
-                        0,
-                        Color32::from_rgba_unmultiplied(255, 218, 66, 210),
+                    ui.painter()
+                        .rect_filled(rect(0., 0., w, h), 0, c.canvas.gamma_multiply(0.96));
+                    ui.painter().rect_stroke(
+                        rect(18., 18., w - 36., h - 36.),
+                        16,
+                        Stroke::new(2_f32, c.trace),
+                        StrokeKind::Inside,
+                    );
+                    icon(
+                        ui.painter(),
+                        pos2(w / 2., h / 2. - 29.),
+                        Glyph::Game,
+                        c.trace,
                     );
                     middle(
                         ui.painter(),
-                        pos2(w / 2., h / 2.),
+                        pos2(w / 2., h / 2. + 9.),
                         "Drop the game’s EXE to add a profile",
                         bold(22.),
-                        INK,
+                        c.text,
                     );
                 }
-            });
+                next_theme
+            })
+            .inner;
         dialogs::show(ctx, &mut self.model, owner);
+        if let Some(theme) = next_theme {
+            self.model.theme = theme;
+            theme.apply(ctx);
+            if theme.save(&self.model.folder).is_err() {
+                self.model.inform(
+                    "Couldn’t save ButterCap.theme. This theme applies for this session only.",
+                );
+            }
+        }
         #[cfg(feature = "verification")]
         if let Some(verification) = &mut self.testing {
             verification.tick(ctx, &mut self.model, owner);

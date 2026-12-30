@@ -213,8 +213,16 @@ impl Endpoint {
             check(ProcessIdToSessionId(GetCurrentProcessId(), &mut session))?;
             Identity::read(GetCurrentProcess())?
         };
+        #[cfg(feature = "update-verification")]
+        let endpoint = if std::env::var_os("BUTTERCAP_UPDATE_VERIFICATION").is_some() {
+            format!(r"\\.\pipe\ButterCap.update-test.{session}")
+        } else {
+            format!(r"\\.\pipe\ButterCap.v2.{session}")
+        };
+        #[cfg(not(feature = "update-verification"))]
+        let endpoint = format!(r"\\.\pipe\ButterCap.v2.{session}");
         Ok(Self {
-            name: wide(&format!(r"\\.\pipe\ButterCap.v2.{session}")),
+            name: wide(&endpoint),
             session,
             identity,
         })

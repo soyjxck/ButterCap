@@ -12,6 +12,7 @@ use eframe::egui::{
 use windows_sys::Win32::Foundation::HWND;
 
 pub fn show(ctx: &Context, model: &mut Controller, owner: HWND) {
+    let c = model.theme.palette();
     let panel = model.panel;
     if panel == Panel::Main {
         return;
@@ -19,24 +20,28 @@ pub fn show(ctx: &Context, model: &mut Controller, owner: HWND) {
     let dialog = Modal::new(Id::new("ButterCap dialog"))
         .frame(
             Frame::NONE
-                .fill(CARD)
-                .corner_radius(17)
-                .stroke(Stroke::new(1_f32, EDGE)),
+                .fill(c.surface)
+                .corner_radius(15)
+                .shadow(ctx.style().visuals.window_shadow)
+                .stroke(Stroke::new(1_f32, c.edge)),
         )
-        .backdrop_color(Color32::from_rgba_unmultiplied(50, 31, 1, 151))
+        .backdrop_color(c.backdrop)
         .show(ctx, |ui| {
-            let (size, title) = match panel {
-                Panel::Guide => (vec2(534., 468.), "Using ButterCap"),
-                Panel::Running => (vec2(594., 466.), "Running games"),
-                Panel::Setup => (vec2(564., 542.), "Game setup"),
+            let (size, title, glyph) = match panel {
+                Panel::Guide => (vec2(574., 544.), "Using ButterCap", Glyph::Help),
+                Panel::Running => (vec2(594., 466.), "Running games", Glyph::Game),
+                Panel::Setup => (vec2(594., 542.), "Game setup", Glyph::Settings),
                 Panel::Main => unreachable!(),
             };
             let (bounds, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             let at = bounds.min;
-            words(ui.painter(), at + vec2(27., 39.), title, bold(21.), INK);
-            if button(
+            let p = ui.painter();
+            p.rect_filled(rect(at.x + 27., at.y + 17., 32., 32.), 9, c.well);
+            icon(p, at + vec2(43., 33.), glyph, c.trace);
+            words(p, at + vec2(70., 33.), title, bold(20.), c.text);
+            if c.button(
                 ui,
-                rect(bounds.right() - 63., at.y + 20., 39., 38.),
+                rect(bounds.right() - 61., at.y + 14., 38., 38.),
                 "Close panel",
                 Some(Glyph::Close),
                 Kind::Bare,
@@ -47,7 +52,17 @@ pub fn show(ctx: &Context, model: &mut Controller, owner: HWND) {
                 ui.close();
             }
             match panel {
-                Panel::Guide => guide(ui.painter(), bounds),
+                Panel::Guide => {
+                    guide(ui.painter(), bounds, model.theme);
+                    let busy = model.update_busy();
+                    model.updates.show(
+                        ui,
+                        rect(at.x + 27., at.y + 470., bounds.width() - 54., 48.),
+                        model.theme,
+                        &model.folder,
+                        busy,
+                    );
+                }
                 Panel::Running => running(ui, model, bounds, owner),
                 Panel::Setup => setup(ui, model, bounds),
                 Panel::Main => {}
@@ -63,43 +78,82 @@ fn paragraph(p: &Painter, at: Pos2, width: f32, text: &str, color: Color32) {
     p.galley(at, galley, color);
 }
 
-fn guide(p: &Painter, bounds: Rect) {
+fn guide(p: &Painter, bounds: Rect, theme: Theme) {
+    let c = theme.palette();
     let left = bounds.left() + 27.;
     let top = bounds.top();
     let width = bounds.width() - 54.;
-    for (y, title, body) in [
+    for (y, glyph, title, description) in [
         (
             82.,
+            Glyph::Game,
             "Attach to a running game",
             "Choose Attach to see running apps. Select an offline game to load ButterCap into it. Connected games use saved limits automatically. Detach releases one session until it reconnects.",
         ),
         (
             181.,
+            Glyph::Settings,
             "Adjust the cap while playing",
             "When Live appears, choose a preset or type 10–1000 FPS with up to three decimals. Off or closing ButterCap releases the cap. Game option applies only at launch.",
         ),
         (
             280.,
+            Glyph::Trace,
             "Try Orbit and read the graph",
             "Use the arrow by Start demo to pick Direct3D 11 or OpenGL. Space pauses Orbit and Esc closes it. Freeze the graph and hover to inspect a CPU frame interval and wait time.",
         ),
     ] {
-        words(p, pos2(left, top + y), title, bold(15.), AMBER);
-        paragraph(p, pos2(left, top + y + 14.), width, body, TEXT);
+        icon(p, pos2(left + 16., top + y), glyph, c.trace);
+        words(p, pos2(left + 43., top + y), title, bold(16.), c.text);
+        paragraph(
+            p,
+            pos2(left + 43., top + y + 15.),
+            width - 43.,
+            description,
+            c.secondary,
+        );
     }
     line(
         p,
         pos2(left, top + 378.),
         pos2(left + width, top + 378.),
         1.,
-        EDGE,
+        c.edge,
     );
-    words(
+    for (index, (key, label)) in [
+        ("Ctrl+R", "Attach"),
+        ("Ctrl+O", "Add game"),
+        ("Ctrl+L", "Edit limit"),
+        ("Ctrl+S", "Export CSV"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = left + index as f32 * width / 4.;
+        let keycap = rect(x, top + 393., 53., 24.);
+        p.rect(
+            keycap,
+            5,
+            c.well,
+            Stroke::new(1_f32, c.edge),
+            StrokeKind::Inside,
+        );
+        middle(p, keycap.center(), key, bold(12.), c.text);
+        words(p, pos2(x + 61., top + 405.), label, body(12.5), c.secondary);
+    }
+    line(
         p,
-        pos2(left, top + 405.),
-        "Ctrl+R   Attach       Ctrl+O   Add game       Ctrl+L   Edit limit       Ctrl+S   CSV",
-        body(12.5),
-        TEXT,
+        pos2(left, top + 458.),
+        pos2(left + width, top + 458.),
+        1.,
+        c.edge,
+    );
+    p.text(
+        pos2(left + width, top + 436.),
+        Align2::RIGHT_CENTER,
+        format!("Theme  ·  {}", theme.name()),
+        body(12.),
+        c.secondary,
     );
     words(
         p,
@@ -110,7 +164,7 @@ fn guide(p: &Painter, bounds: Rect) {
             "     ·     MIT license"
         ),
         body(12.),
-        TEXT,
+        c.secondary,
     );
 }
 
@@ -245,38 +299,43 @@ impl RunningEntry {
         entry
     }
 
-    fn show(self, ui: &mut Ui, row: Rect, key: Id) -> Option<RunningAction> {
+    fn show(self, ui: &mut Ui, row: Rect, key: Id, c: &Palette) -> Option<RunningAction> {
         let right = row.right() - 13.;
         let left = row.left() + 27.;
         let top = row.top();
         let width = right - left - 117.;
         let p = ui.painter();
-        p.rect_filled(row, 11, if self.live { LIGHT } else { CREAM });
+        let fill = if self.live {
+            c.surface.lerp_to_gamma(c.positive, 0.07)
+        } else {
+            c.input
+        };
+        p.rect(row, 9, fill, Stroke::new(1_f32, c.edge), StrokeKind::Inside);
         p.circle_filled(
             pos2(left - 13., top + 21.),
             4.,
-            if self.live { OLIVE } else { BORDER },
+            if self.live { c.positive } else { c.secondary },
         );
         clipped(
             p,
             rect(left, top + 8., width, 24.),
             &self.name,
             bold(16.),
-            INK,
+            c.text,
         );
         clipped(
             p,
             rect(left, top + 32., width, 21.),
             &self.subtitle,
             body(12.5),
-            TEXT,
+            c.secondary,
         );
         clipped(
             p,
             rect(left, top + 53., width, 22.),
             &self.status,
             body(13.),
-            if self.live { OLIVE } else { TEXT },
+            if self.live { c.positive } else { c.secondary },
         );
         let mut actions = ui.new_child(egui::UiBuilder::new().id_salt(key).max_rect(row));
         actions
@@ -293,15 +352,17 @@ impl RunningEntry {
             39.,
         );
         let kind = if self.detach.is_some() || matches!(self.action, RunningAction::Attach(_)) {
-            Kind::Dark
+            Kind::Strong
         } else {
-            Kind::Pale
+            Kind::Secondary
         };
-        if button(&mut actions, main, self.primary, None, kind, self.enabled).clicked() {
+        if c.button(&mut actions, main, self.primary, None, kind, self.enabled)
+            .clicked()
+        {
             return Some(self.action);
         }
         if let Some(id) = self.detach
-            && button(
+            && c.button(
                 &mut actions,
                 rect(right - 104., top + 49., 104., 29.),
                 "Detach",
@@ -321,6 +382,7 @@ impl RunningEntry {
 }
 
 fn running(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
+    let c = model.theme.palette();
     let x = bounds.left() + 26.;
     let y = bounds.top();
     let w = bounds.width() - 52.;
@@ -330,14 +392,14 @@ fn running(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         pos2(x, y + 74.),
         "Choose a visible game to load ButterCap and apply its saved cap.",
         body(14.),
-        TEXT,
+        c.secondary,
     );
     let list = rect(x, y + 97., w, 276.);
     let mut choice = None;
     if model.running_games.is_empty() {
-        p.rect_filled(list, 12, LIGHT);
+        p.rect_filled(list, 12, c.well);
         let center = list.center();
-        icon(&p, center - vec2(0., 36.), Glyph::Game, TEXT);
+        icon(&p, center - vec2(0., 36.), Glyph::Game, c.trace);
         middle(
             &p,
             center,
@@ -347,14 +409,14 @@ fn running(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
                 "Checking for games…"
             },
             bold(17.),
-            INK,
+            c.text,
         );
         middle(
             &p,
             center + vec2(0., 27.),
             "Steam titles and connected games will appear here.",
             body(14.),
-            TEXT,
+            c.secondary,
         );
     } else {
         let mut list_ui = ui.new_child(
@@ -365,6 +427,7 @@ fn running(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(&mut list_ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.;
                 for item in &model.running_games {
                     let (row, _) = ui
                         .allocate_exact_size(vec2(ui.available_width(), 84.), egui::Sense::hover());
@@ -379,26 +442,27 @@ fn running(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
                             Id::new(("game", &model.targets[*i].path, model.targets[*i].id()))
                         }
                     };
-                    if let Some(action) = RunningEntry::describe(model, item).show(ui, row, key) {
+                    if let Some(action) = RunningEntry::describe(model, item).show(ui, row, key, c)
+                    {
                         choice = Some(action);
                     }
                 }
             });
     }
-    line(&p, pos2(x, y + 389.), pos2(x + w, y + 389.), 1., EDGE);
+    line(&p, pos2(x, y + 389.), pos2(x + w, y + 389.), 1., c.edge);
     paragraph(
         &p,
         pos2(x, y + 403.),
         w - 145.,
         "Use only trusted offline games that allow in-process hooks and have no anti-cheat.",
-        TEXT,
+        c.warning,
     );
-    if button(
+    if c.button(
         ui,
         rect(x + w - 125., y + 403., 125., 40.),
         "Add game",
         Some(Glyph::Plus),
-        Kind::Gold,
+        Kind::Primary,
         true,
     )
     .clicked()
@@ -419,6 +483,7 @@ fn running(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
 }
 
 fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
+    let c = model.theme.palette();
     let p = ui.painter().clone();
     let x = bounds.left() + 27.;
     let y = bounds.top();
@@ -428,24 +493,24 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
     p.rect(
         target,
         12,
-        LIGHT,
-        Stroke::new(1_f32, EDGE),
+        c.well,
+        Stroke::new(1_f32, c.edge),
         StrokeKind::Inside,
     );
-    icon(&p, pos2(x + 28., y + 94.), Glyph::Game, INK);
+    icon(&p, pos2(x + 28., y + 94.), Glyph::Game, c.trace);
     clipped(
         &p,
         rect(x + 53., y + 70., w - 149., 25.),
         &model.active.title(),
         bold(16.),
-        INK,
+        c.text,
     );
     clipped(
         &p,
         rect(x + 53., y + 95., w - 65., 22.),
         &model.active.location(),
         body(12.5),
-        TEXT,
+        c.secondary,
     );
     ui.interact(target, ui.id().with("selected game"), egui::Sense::hover())
         .on_hover_text(model.active.path.display().to_string());
@@ -455,7 +520,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
             Align2::RIGHT_CENTER,
             format!("{}-bit", setup.bits()),
             bold(13.),
-            TEXT,
+            c.secondary,
         );
     }
     let running = model.running();
@@ -498,8 +563,8 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 "The game received a launch argument. There is no live feedback for this method. The engine may ignore the requested limit. Changes made here apply next time you launch.",
             )
         };
-        words(&p, pos2(x, y + 162.), title, bold(17.), INK);
-        paragraph(&p, pos2(x, y + 187.), w, description, TEXT);
+        words(&p, pos2(x, y + 162.), title, bold(17.), c.text);
+        paragraph(&p, pos2(x, y + 187.), w, description, c.secondary);
     } else {
         let current = model.mode();
         let vulkan = match current {
@@ -521,12 +586,12 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
         ];
         let width = (w - 32.) / 5.;
         for (index, (label, mode, selected)) in methods.into_iter().enumerate() {
-            if button(
+            if c.button(
                 ui,
                 rect(x + index as f32 * (width + 8.), y + 137., width, 38.),
                 label,
                 None,
-                if selected { Kind::Dark } else { Kind::Gold },
+                Kind::Choice(selected),
                 model.setup.is_some(),
             )
             .clicked()
@@ -541,7 +606,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 pos2(x, y + 205.),
                 "Runtime graphics injection",
                 bold(15.),
-                AMBER,
+                c.text,
             );
         } else if model.mode() == DxgiProxy {
             words(
@@ -549,7 +614,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 pos2(x, y + 205.),
                 "Managed DXGI proxy",
                 bold(15.),
-                AMBER,
+                c.text,
             );
             let state = model.dxgi_proxy_state();
             let installed = state
@@ -560,12 +625,12 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
             } else {
                 "Install proxy"
             };
-            if button(
+            if c.button(
                 ui,
                 rect(r - 147., y + 187., 147., 34.),
                 label,
                 None,
-                Kind::Pale,
+                Kind::Secondary,
                 model.setup.is_some(),
             )
             .on_hover_text(if installed {
@@ -587,7 +652,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 pos2(x, y + 205.),
                 "Requires a ButterCap integration",
                 bold(15.),
-                AMBER,
+                c.text,
             );
             if let Some(game) = &model.setup {
                 let bits = game.bits();
@@ -596,12 +661,12 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 } else {
                     "View x86 DLLs"
                 };
-                if button(
+                if c.button(
                     ui,
                     rect(r - 147., y + 187., 147., 34.),
                     title,
                     None,
-                    Kind::Pale,
+                    Kind::Secondary,
                     true,
                 )
                 .on_hover_text("Open the matching folder in this ButterCap package")
@@ -627,12 +692,12 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
             let width = (w - 7. * (modes.len() - 1) as f32) / modes.len() as f32;
             for (index, &(mode, label)) in modes.iter().enumerate() {
                 let selected = mode == model.mode();
-                if button(
+                if c.button(
                     ui,
                     rect(x + index as f32 * (width + 7.), y + 184., width, 34.),
                     label,
                     None,
-                    if selected { Kind::Dark } else { Kind::Pale },
+                    Kind::Choice(selected),
                     model.setup.is_some(),
                 )
                 .clicked()
@@ -671,7 +736,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 "Request t.MaxFPS at launch. Many packaged games ignore console commands. No live control or frame data."
             }
         };
-        paragraph(&p, pos2(x, y + 232.), w, detail, TEXT);
+        paragraph(&p, pos2(x, y + 230.), w, detail, c.secondary);
     }
     let profile = model.profile();
     let summary = if profile.enabled {
@@ -679,7 +744,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
     } else {
         "Frame limit   ·   Off".to_string()
     };
-    words(&p, pos2(x, y + 304.), summary, bold(15.), INK);
+    words(&p, pos2(x, y + 304.), summary, bold(15.), c.text);
     let gap = 7.;
     let count = PRESETS.len() as f32 + 1.;
     let width = (w - gap * (count - 1.)) / count;
@@ -689,12 +754,8 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
         } else {
             rate.to_string()
         };
-        let kind = if profile.request() == rate * 1000 {
-            Kind::Dark
-        } else {
-            Kind::Pale
-        };
-        if button(
+        let kind = Kind::Choice(profile.request() == rate * 1000);
+        if c.button(
             ui,
             rect(x + i as f32 * (width + gap), y + 324., width, 37.),
             &label,
@@ -717,14 +778,23 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
     let invalid = model.mode().arguments(model.profile().request()).err();
     let disabled = !model.mode().live() && !model.profile().enabled;
     if let Some(message) = &model.setup_error {
-        paragraph(&p, pos2(x, y + 379.), w, message, AMBER);
+        let region = rect(x, y + 376., w, 70.);
+        p.rect_filled(region, 8, c.surface.lerp_to_gamma(c.warning, 0.08));
+        let mut error_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("setup error")
+                .max_rect(region.shrink2(vec2(12., 6.))),
+        );
+        egui::ScrollArea::vertical().show(&mut error_ui, |ui| {
+            ui.label(egui::RichText::new(message).color(c.warning));
+        });
     } else {
         words(
             &p,
             pos2(x, y + 391.),
             "Use only in permitted offline games without anti-cheat.",
             bold(14.),
-            AMBER,
+            c.warning,
         );
         paragraph(
             &p,
@@ -739,11 +809,11 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
             } else {
                 "For a custom rate, edit the number on the dashboard."
             },
-            TEXT,
+            c.secondary,
         );
     }
-    line(&p, pos2(x, y + 458.), pos2(r, y + 458.), 1., EDGE);
-    if button(
+    line(&p, pos2(x, y + 458.), pos2(r, y + 458.), 1., c.edge);
+    if c.button(
         ui,
         rect(x - 6., y + 477., 106., 40.),
         "Forget profile",
@@ -758,12 +828,12 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
         return;
     }
     if running {
-        if button(
+        if c.button(
             ui,
             rect(r - 116., y + 477., 116., 40.),
             "Done",
             Some(Glyph::Check),
-            Kind::Dark,
+            Kind::Primary,
             true,
         )
         .clicked()
@@ -771,7 +841,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
             ui.close();
         }
     } else {
-        if button(
+        if c.button(
             ui,
             rect(r - 267., y + 477., 95., 40.),
             "Later",
@@ -784,36 +854,37 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
             ui.close();
         }
         if model.setup_error.is_some() {
-            if button(
+            if c.button(
                 ui,
                 rect(r - 162., y + 477., 162., 40.),
                 "Check again",
                 Some(Glyph::Reset),
-                Kind::Gold,
+                Kind::Primary,
                 true,
             )
             .clicked()
             {
                 model.setup_game();
             }
-        } else if button(
-            ui,
-            rect(r - 162., y + 477., 162., 40.),
-            "Launch game",
-            Some(Glyph::Play),
-            Kind::Dark,
-            model.setup.is_some() && !disabled && invalid.is_none(),
-        )
-        .on_hover_text(format!(
-            "Start {}\n{}",
-            model.active.path.display(),
-            model
-                .mode()
-                .arguments(model.profile().request())
-                .unwrap_or_default()
-                .join(" ")
-        ))
-        .clicked()
+        } else if c
+            .button(
+                ui,
+                rect(r - 162., y + 477., 162., 40.),
+                "Launch game",
+                Some(Glyph::Play),
+                Kind::Primary,
+                model.setup.is_some() && !disabled && invalid.is_none(),
+            )
+            .on_hover_text(format!(
+                "Start {}\n{}",
+                model.active.path.display(),
+                model
+                    .mode()
+                    .arguments(model.profile().request())
+                    .unwrap_or_default()
+                    .join(" ")
+            ))
+            .clicked()
         {
             model.launch_game();
         }

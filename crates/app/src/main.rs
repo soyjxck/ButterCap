@@ -9,6 +9,7 @@ mod state;
 mod steam;
 mod theme;
 mod ui;
+mod updates;
 #[cfg(feature = "verification")]
 mod verification;
 
@@ -18,8 +19,23 @@ use std::sync::Arc;
 const ICON: &[u8] = include_bytes!("../../../assets/ButterCap.ico");
 
 fn main() {
+    let mut args = std::env::args();
+    let _ = args.next();
+    if args.next().as_deref() == Some("--buttercap-update-worker") {
+        let result = args
+            .next()
+            .and_then(|pid| pid.parse().ok())
+            .ok_or_else(|| anyhow::anyhow!("Invalid updater process ID."))
+            .and_then(updates::run_worker);
+        if let Err(error) = result {
+            platform::alert(&format!("ButterCap update failed.\n\n{error:#}"));
+        }
+        return;
+    }
     if let Err(err) = run() {
         platform::alert(&format!("ButterCap couldn't start.\n\n{err}"));
+    } else {
+        updates::finish();
     }
 }
 
@@ -48,6 +64,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .parent()
         .ok_or("No application folder")?
         .to_owned();
+    updates::recover(&dir)?;
     let controller = state::Controller::new(dir)?;
     eframe::run_native(
         "ButterCap",
@@ -55,6 +72,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
             theme::configure(ctx);
+            controller.theme.apply(ctx);
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [icon.width as usize, icon.height as usize],
                 &icon.rgba,

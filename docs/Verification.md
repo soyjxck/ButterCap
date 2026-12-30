@@ -4,6 +4,12 @@ The project separates deterministic tests from short Windows integration checks.
 
 ## Local checks
 
+### Update UI check
+
+On 30 December 2026, the update flow was exercised through the real Guide controls in a disposable Windows x64 package. A verification-only build used an isolated local pipe and a local HTTP release fixture. The UI checked for a newer release, downloaded and verified its ZIP, installed it through the helper, and restarted. All 30 installed package files matched the fixture, the saved profile remained intact, and the backup executable matched the original build. The restarted window responded to input. This covers the local fixture, not a live GitHub release or every interruption point.
+
+A subsequent run used a ZIP signed with the ButterCap release key and served the detached signature from the same local fixture. The app downloaded and verified both files through the Guide, installed all 30 files, preserved the profile and original executable backup, and restarted successfully. The restarted app responded to input. A separate verifier test accepted a valid signature and rejected a changed payload, an altered signature and a truncated signature. GitHub delivery and a published signed release were not exercised.
+
 ```powershell
 cargo fmt --all -- --check
 cargo xtask test
@@ -14,14 +20,14 @@ cargo xtask test
 - Exact integer and fractional deadlines, wake-up errors, stall rebasing, resets, local ceilings and interval conversion.
 - Full-path profiles, case and separator matching, migration of the version 1 JSON file, bad rates and preservation of unrecognized files.
 - Game image identification, launch modes, supported arguments, missing layer files and preservation of the child’s existing Vulkan settings.
-- Managed DXGI proxy path validation, architecture matching, ownership metadata, running-process refusal and byte-verified restore/remove behavior.
+- Construction of managed DXGI filenames within the selected directory. The suite does not exercise installation, refusal while a game is running, rollback or restoration.
 - Native DLL table size, supported API values, invalid graphics objects and the DXGI decision to skip test and nonblocking presents.
 - Runtime DXGI/D3D8 injection path validation, matching hook architecture, selected-child process loading and clean failure handling.
 - Vulkan loader negotiation and dispatch, surface selection and primary-chain handoff. Tests for legacy clients and add-ons are kept separate from the shipped controller.
 - Packet layout and validation, queue overflow, chronological history, target changes, frozen snapshots, statistics and CSV.
 - Simulated pointer and keyboard input through the real egui controls. Windows input is untouched.
 - An actual Windows pipe listener, SDK and add-on clients, controller restart, a stalled handshake and cleanup.
-- SDK requests with and without a local 60 FPS ceiling, an independently loaded DLL and release of the remote limit when the host closes.
+- SDK requests above and below a local 60 FPS ceiling, an independently loaded DLL and release of the remote limit when the host closes.
 
 For just the Rust tests without exclusive use of the pipe, use `cargo test --workspace --locked --release --target x86_64-pc-windows-msvc -- --test-threads=1`. The endpoint-dependent checks are explicitly marked ignored for this command.
 
@@ -58,7 +64,7 @@ cargo xtask desktop
 
 Both commands are independent of ReShade and installed games. The full run needs Direct3D 9–12, desktop OpenGL and a Vulkan loader with working drivers for both architectures. A normal interactive user session is required. Rendering windows are small and time-limited.
 
-**Graphics.** `cargo xtask graphics` covers six graphics APIs in x64 and x86 processes. The native renderer opts in to the cooperative DLLs explicitly. It uses device `Present` for Direct3D 9, DXGI `Present` for Direct3D 10 and 12, DXGI `Present1` for Direct3D 11 and Windows `SwapBuffers` for OpenGL. The Vulkan renderer has no ButterCap integration and goes through the launch-scoped loader layer. The managed DXGI proxy is checked separately as a launch-time file operation; it is not installed into the graphics test directories and no commercial game is started by verification.
+**Graphics.** `cargo xtask graphics` covers six graphics APIs in x64 and x86 processes. The native renderer opts in to the cooperative DLLs explicitly. It uses device `Present` for Direct3D 9, DXGI `Present` for Direct3D 10 and 12, DXGI `Present1` for Direct3D 11 and Windows `SwapBuffers` for OpenGL. The Vulkan renderer uses the standard loader layer. These checks use private renderers and leave managed installation and removal untested.
 
 Every test uses a fresh directory. The test host uses the desktop controller’s executable inspection and launch mode. An extra test-only argument enables the native renderer’s own integration. The controller never sends that argument to a game. The test checks that each renderer directory contains only its EXE and its own interval log. System layer registration and driver settings remain untouched.
 

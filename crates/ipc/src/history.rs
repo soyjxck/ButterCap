@@ -112,6 +112,8 @@ pub struct Reading {
 struct History {
     detached: bool,
     acknowledged: u32,
+    skip_batches: u8,
+    skip_interval: bool,
     last: Option<Instant>,
     samples: VecDeque<Interval>,
     duration: u64,
@@ -122,6 +124,8 @@ struct History {
 impl History {
     fn clear(&mut self) {
         self.samples.clear();
+        self.skip_batches = 0;
+        self.skip_interval = false;
         self.duration = 0;
         self.dropped = 0;
         self.last = None;
@@ -211,6 +215,10 @@ impl Session {
         if history.detached != detached {
             history.detached = detached;
             history.clear();
+            if attached {
+                history.skip_batches = 2;
+                history.skip_interval = true;
+            }
         }
     }
 
@@ -237,7 +245,17 @@ impl Session {
         }
         history.acknowledged = acknowledged;
         if acknowledged == requested {
-            history.add(samples, dropped, Instant::now());
+            if history.skip_batches > 0 {
+                history.skip_batches -= 1;
+            } else {
+                let samples = if history.skip_interval && !samples.is_empty() {
+                    history.skip_interval = false;
+                    &samples[1..]
+                } else {
+                    samples
+                };
+                history.add(samples, dropped, Instant::now());
+            }
         }
         requested
     }
@@ -255,7 +273,12 @@ impl Session {
     }
 
     pub fn clear(&self) {
-        self.history.lock().unwrap().clear();
+        let mut history = self.history.lock().unwrap();
+        history.clear();
+        // One report can already be on the pipe, with another batch queued
+        // behind it. A paused loop's first new interval can span both batches.
+        history.skip_batches = 2;
+        history.skip_interval = true;
     }
 }
 

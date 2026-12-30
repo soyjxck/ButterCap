@@ -24,6 +24,15 @@ jobs:
           toolchain: stable
           targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
 
+      - name: Match the release tag to the Windows package version
+        shell: pwsh
+        run: |
+          $workspace = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($workspace.packages | Where-Object name -eq 'buttercap-app').version
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Expected a stable version tag v$version, received $env:GITHUB_REF_NAME."
+          }
+
       - name: Build and verify release archives
         shell: pwsh
         run: cargo xtask package
@@ -57,4 +66,4 @@ jobs:
         run: |
           $assets = @(Get-ChildItem artifacts -File -Filter "ButterCap-*.zip" | Sort-Object Name | ForEach-Object FullName)
           $assets += Join-Path (Get-Location) "artifacts/SHA256SUMS.txt"
-          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --title $env:GITHUB_REF_NAME --generate-notes
+          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft --title "ButterCap $env:GITHUB_REF_NAME" --generate-notes

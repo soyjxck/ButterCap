@@ -8,18 +8,18 @@ use std::{
     io::{self, ErrorKind},
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicU64, Ordering::Relaxed},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-const DISCONNECTED: u32 = u32::MAX;
+const DISCONNECTED: u64 = u64::MAX;
 
 /// One sender for each render loop. Only the off-thread worker opens a pipe.
 /// Create and drop this outside DllMain so the worker can start and join.
 pub struct Client {
-    request: Arc<AtomicU32>,
+    request: Arc<AtomicU64>,
     writer: Sender,
     stop: Arc<Event>,
     worker: Option<JoinHandle<()>>,
@@ -34,7 +34,7 @@ impl Client {
         }
         let (writer, reader) = queue::channel();
         let stop = Arc::new(Event::new()?);
-        let request = Arc::new(AtomicU32::new(DISCONNECTED));
+        let request = Arc::new(AtomicU64::new(DISCONNECTED));
         let mut worker = Worker {
             request: request.clone(),
             stop: stop.clone(),
@@ -56,8 +56,15 @@ impl Client {
     /// None releases the controller's cap, distinct from a connected zero request.
     #[inline]
     pub fn request(&self) -> Option<u32> {
-        let rate = self.request.load(Relaxed);
-        (rate != DISCONNECTED).then_some(rate)
+        self.command().map(|(rate, _)| rate)
+    }
+
+    /// Sample the rate and local connection generation in one atomic read.
+    /// A render thread can sleep through a complete controller restart.
+    #[inline]
+    pub fn command(&self) -> Option<(u32, u32)> {
+        let value = self.request.load(Relaxed);
+        (value != DISCONNECTED).then_some((value as u32, (value >> 32) as u32))
     }
 
     /// Single-producer render path. Queue saturation only loses measurements.
@@ -83,7 +90,7 @@ impl Drop for Client {
 }
 
 struct Worker {
-    request: Arc<AtomicU32>,
+    request: Arc<AtomicU64>,
     stop: Arc<Event>,
     reader: Receiver,
     ceiling: u32,
@@ -95,9 +102,11 @@ impl Worker {
         let Ok(endpoint) = Endpoint::local() else {
             return;
         };
+        let mut generation = 0u32;
         loop {
             if let Ok(mut pipe) = endpoint.connect(self.stop.clone()) {
-                let _ = self.exchange(&mut pipe);
+                generation = generation.wrapping_add(1);
+                let _ = self.exchange(&mut pipe, &mut generation);
                 self.request.store(DISCONNECTED, Relaxed);
             }
             if self.stop.stopped(1000) {
@@ -106,7 +115,7 @@ impl Worker {
         }
     }
 
-    fn exchange(&mut self, pipe: &mut Pipe) -> io::Result<()> {
+    fn exchange(&mut self, pipe: &mut Pipe, generation: &mut u32) -> io::Result<()> {
         self.reader.discard();
         let mut packet = [0; BUFFER];
         let mut reply = [0; COMMAND];
@@ -122,8 +131,15 @@ impl Worker {
             let deadline = Instant::now() + Duration::from_secs(1);
             pipe.write(&packet[..n], deadline)?;
             pipe.read(&mut reply, deadline)?;
-            acknowledged = protocol::parse_command(&reply)?;
-            self.request.store(acknowledged, Relaxed);
+            let next = protocol::parse_command(&reply)?;
+            if next != acknowledged {
+                *generation = generation.wrapping_add(1);
+            }
+            acknowledged = next;
+            self.request.store(
+                (u64::from(*generation) << 32) | u64::from(acknowledged),
+                Relaxed,
+            );
             if self.stop.stopped(100) {
                 return Ok(());
             }

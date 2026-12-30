@@ -57,20 +57,12 @@ pub fn stage_graphics(root: &Path, output: &Path, bits: u8) -> Result<Vec<PathBu
     let dest = output.join("graphics").join(arch);
     fs::create_dir_all(&dest)?;
     let mut paths = Vec::new();
-    for name in [
-        "ButterCapDirectX.dll",
-        "ButterCapOpenGL.dll",
-        "ButterCapDxgiProxy.dll",
-    ] {
+    for name in ["ButterCapDirectX.dll", "ButterCapOpenGL.dll"] {
         let dll = dest.join(name);
         fs::copy(build.join(name), &dll)
             .with_context(|| format!("Build {name} for {target} first"))?;
         paths.push(dll);
     }
-    let hook = dest.join("ButterCapDxgiHook.dll");
-    fs::copy(build.join("ButterCapDxgiProxy.dll"), &hook)
-        .with_context(|| format!("Build ButterCapDxgiHook.dll for {target} first"))?;
-    paths.push(hook);
     Ok(paths)
 }
 
@@ -108,6 +100,12 @@ pub fn stage(root: &Path) -> Result<Vec<PathBuf>> {
         };
         let dir = output.join("sdk").join(arch);
         fs::create_dir_all(&dir)?;
+        for name in ["ButterCapDxgiProxy.dll", "ButterCapDxgiHook.dll"] {
+            let path = output.join("graphics").join(arch).join(name);
+            fs::copy(build(target).join("ButterCapDxgiProxy.dll"), &path)
+                .with_context(|| format!("Build ButterCapDxgiProxy.dll for {target} first"))?;
+            staged.push(path);
+        }
         for name in ["ButterCapDirectX", "ButterCapOpenGL"] {
             let lib = dir.join(format!("{name}.lib"));
             fs::copy(build(target).join(format!("{name}.dll.lib")), &lib)?;
@@ -169,6 +167,7 @@ fn sources(root: &Path) -> Result<Vec<PathBuf>> {
         "LICENSE",
         "README.md",
         ".github/workflows/release.yml",
+        "tools/sign-update.ps1",
         "assets/ButterCap.ico",
         "assets/windows.manifest",
         "third_party/reshade/LICENSE.md",
@@ -181,6 +180,7 @@ fn sources(root: &Path) -> Result<Vec<PathBuf>> {
         "sdk/godot/ButterCapOpenGL.gdextension",
         "docs/Usage.md",
         "docs/RuntimeDemo.md",
+        "docs/Releases.md",
         "docs/Godot.md",
         "docs/Integration.md",
         "docs/Design.md",
@@ -267,6 +267,14 @@ pub fn archives(root: &Path) -> Result<()> {
     let dist = stage(root)?;
     let artifacts = root.join("artifacts");
     let output = artifacts.join("ButterCap");
+    let expected = buttercap_controller::WINDOWS_FILES;
+    ensure!(
+        dist.len() == expected.len()
+            && expected
+                .iter()
+                .all(|path| dist.contains(&output.join(path))),
+        "The portable package differs from the update file list"
+    );
     let bundle = |kind| artifacts.join(format!("ButterCap-{VERSION}-{kind}.zip"));
     // The same DLL bytes are used in both archives.
     // This layout matches the res:// paths in the native extension manifests.

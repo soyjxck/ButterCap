@@ -28,40 +28,9 @@ pub fn run(root: &Path, cases: &[String]) -> Result<()> {
         .join(format!("portable-{ticket}"));
     fs::create_dir_all(dir.parent().unwrap())?;
     fs::create_dir(&dir)?;
-    let names = [
-        "ButterCap.exe",
-        "ButterCapInjector32.exe",
-        "ButterCapDemo.exe",
-        "ButterCapNative.dll",
-        "LICENSE",
-        "ThirdPartyNotices.txt",
-        "Usage.md",
-        "vulkan/x64/ButterCapVulkan.dll",
-        "vulkan/x64/ButterCapVulkan.json",
-        "vulkan/x86/ButterCapVulkan.dll",
-        "vulkan/x86/ButterCapVulkan.json",
-        "sdk/Integration.md",
-        "sdk/Godot.md",
-        "sdk/buttercap.h",
-        "sdk/buttercap_graphics.h",
-        "graphics/ButterCapDirectX.gdextension",
-        "graphics/ButterCapOpenGL.gdextension",
-        "graphics/x64/ButterCapDirectX.dll",
-        "graphics/x64/ButterCapDxgiHook.dll",
-        "graphics/x64/ButterCapDxgiProxy.dll",
-        "graphics/x64/ButterCapOpenGL.dll",
-        "graphics/x86/ButterCapDirectX.dll",
-        "graphics/x86/ButterCapDxgiHook.dll",
-        "graphics/x86/ButterCapDxgiProxy.dll",
-        "graphics/x86/ButterCapOpenGL.dll",
-        "sdk/x64/ButterCapDirectX.lib",
-        "sdk/x64/ButterCapOpenGL.lib",
-        "sdk/x86/ButterCapDirectX.lib",
-        "sdk/x86/ButterCapOpenGL.lib",
-        "sdk/ButterCapNative.lib",
-    ];
+    let names = buttercap_controller::WINDOWS_FILES;
     ensure!(zip.len() == names.len(), "Unexpected package file count");
-    for name in names {
+    for &name in names {
         let item = zip.by_name(&format!("ButterCap/{name}"))?;
         let expected = fs::read(dist.join(name))?;
         ensure!(
@@ -77,6 +46,7 @@ pub fn run(root: &Path, cases: &[String]) -> Result<()> {
         fs::write(path, data)?;
     }
     println!("Verified ZIP payload  {}", dir.display());
+    fs::write(dir.join("ButterCap.updates"), "off\n")?;
     smoke(&dir)?;
     sdk::run(&dir.join("ButterCapNative.dll"))?;
     for target in [X64, X86] {

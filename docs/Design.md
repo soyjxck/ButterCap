@@ -115,7 +115,7 @@ For **Live Vulkan**, the controller prepends the private manifest directory to t
 
 The DLL negotiates [Vulkan loader layer interface version 2](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderLayerInterface.md) using the public [loader definitions](https://github.com/KhronosGroup/Vulkan-Headers/blob/main/include/vulkan/vk_layer.h). It follows the instance and device creation chains, keeps downstream entry points by dispatch key and forwards unknown commands. Unsupported swapchain functions remain unavailable. The layer never substitutes queue, present or synchronization objects.
 
-The limiter waits once immediately before `vkQueuePresentKHR`. The original present arguments and downstream return status pass through unchanged. The largest swapchain in the batch is preferred and a tie keeps the active one. A smaller surface can take over after a one-second pause. A new surface starts with a fresh deadline. Secondary threads skip a wait if the primary already owns the pacing lock. The final participating device destroys its client and joins the IPC worker before the layer unloads.
+The limiter waits once immediately before `vkQueuePresentKHR`. The original present arguments and downstream return status pass through unchanged. The largest swapchain in the batch is preferred and a tie keeps the active one. A smaller surface can take over after a one-second pause. Surface selection has its own short lock, so a larger window can take over during a preview’s wait. A concurrent presentation skips a busy timer and leaves the deadline reset pending for the new surface. The final participating device destroys its client and joins the IPC worker before the layer unloads.
 
 The Vulkan loader performs discovery for normal, non-elevated launches. A launcher that changes process, a renderer other than Vulkan, incompatible layer configuration or a title that forbids layers can prevent the connection. A **Live** status requires received samples.
 
@@ -131,7 +131,9 @@ The legacy ReShade adapter has its own registration and window-selection logic. 
 
 A local named pipe is scoped to the Windows session and supports up to 16 concurrent connections. Remote clients are rejected. Both sides check the peer’s session, account SID and elevation. The controller obtains the executable’s image path from Windows using the peer process ID. It never accepts a path or executable command over the pipe. These checks do not establish trust between arbitrary programs running as the same user.
 
-A bounded queue carries up to 512 samples from the rendering thread to a worker. A full queue counts dropped samples instead of blocking presentation. A connected worker sends a batch roughly every 100 ms, waits for the reply and updates the current rate atomically. On a failed exchange or a one-second I/O timeout it clears the remote request and retries. Shutdown signals the workers and drains pending I/O before handles or code are released.
+A bounded queue carries up to 512 samples from the rendering thread to a worker. A full queue counts dropped samples instead of blocking presentation. A connected worker sends a batch roughly every 100 ms, waits for the reply and publishes the rate and a local connection counter in one atomic write. The limiter starts a fresh interval when the counter changes, even if the rate stays the same. On a failed exchange or a one-second I/O timeout the worker clears the remote request and retries. Shutdown signals the workers and drains pending I/O before handles or code are released.
+
+**Clear history** discards a report that may already be in transit, the batch queued behind it and the next interval that could span the reset. The graph can stay empty for a few tenths of a second while new intervals arrive.
 
 All wire fields are little-endian 32-bit integers. Reports begin with five fields and have at most 512 pairs of interval and wait microseconds.
 

@@ -26,7 +26,7 @@ pub struct Limiter {
     timer: Timer,
     schedule: Schedule,
     ceiling: u32,
-    previous: Option<(u32, i64)>,
+    previous: Option<((u32, u32), i64)>,
 }
 
 #[cfg(windows)]
@@ -68,14 +68,14 @@ impl Limiter {
     /// Wait until the next release and return the effective cap, or zero.
     /// The pipe worker exchanges settings and telemetry off the render thread.
     pub fn wait(&mut self) -> u32 {
-        let command = self.client.request();
+        let command = self.client.command();
         if command.is_none() && self.ceiling == 0 {
             if self.previous.is_some() {
                 self.reset();
             }
             return 0;
         }
-        let target = effective(command.unwrap_or(0), self.ceiling);
+        let target = effective(command.map_or(0, |(rate, _)| rate), self.ceiling);
         let Some(start) = Timer::now() else {
             self.reset();
             return 0;
@@ -89,14 +89,15 @@ impl Limiter {
         let previous = self.previous;
         self.previous = command.map(|request| (request, released));
         // A cap change, reset or reconnect starts a fresh interval.
-        if let (Some(request), Some((old_request, last))) = (command, previous)
-            && request == old_request
+        if let (Some(current), Some((old, last))) = (command, previous)
+            && current == old
             && start >= last
             && released > last
+            && self.client.command() == command
         {
             let hz = self.timer.frequency();
             self.client.report(
-                request,
+                current.0,
                 microseconds(released - last, hz),
                 microseconds(released - start, hz),
             );

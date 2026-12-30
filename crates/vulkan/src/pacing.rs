@@ -14,6 +14,7 @@ type Chain = (usize, u64); // A device dispatch key and a non-dispatchable swapc
 struct Surfaces {
     areas: HashMap<Chain, u64>,
     active: Option<(Chain, Instant)>,
+    pending_reset: bool,
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -51,6 +52,7 @@ impl Surfaces {
         if current == Some(key) {
             Step::Wait
         } else {
+            self.pending_reset = true;
             Step::Reset
         }
     }
@@ -58,57 +60,57 @@ impl Surfaces {
 
 #[derive(Default)]
 struct Pacing {
-    surfaces: Surfaces,
     limiter: Option<Limiter>,
     last_failure: Option<Instant>,
 }
 
+static SURFACES: LazyLock<Mutex<Surfaces>> = LazyLock::new(Mutex::default);
 static PACING: LazyLock<Mutex<Pacing>> = LazyLock::new(Mutex::default);
 
-fn lock() -> MutexGuard<'static, Pacing> {
-    PACING.lock().unwrap_or_else(|error| error.into_inner())
+fn surfaces() -> MutexGuard<'static, Surfaces> {
+    SURFACES.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 pub(super) fn created(device: usize, chain: u64, old: u64, area: u64) {
-    let mut state = lock();
+    let mut state = surfaces();
     if old != 0 {
-        state.surfaces.forget((device, old));
+        state.forget((device, old));
     }
-    state.surfaces.areas.insert((device, chain), area.max(1));
+    state.areas.insert((device, chain), area.max(1));
 }
 
 pub(super) fn destroyed(device: usize, chain: u64) {
-    lock().surfaces.forget((device, chain));
+    surfaces().forget((device, chain));
 }
 
 pub(super) fn release_device(device: usize, last: bool) {
-    let mut state = lock();
-    state.surfaces.areas.retain(|(key, _), _| *key != device);
-    if state
-        .surfaces
-        .active
-        .is_some_and(|((key, _), _)| key == device)
-    {
-        state.surfaces.active = None;
+    let mut state = surfaces();
+    state.areas.retain(|(key, _), _| *key != device);
+    if state.active.is_some_and(|((key, _), _)| key == device) {
+        state.active = None;
     }
     if last {
         // Stop the IPC worker before the loader can unload this layer.
-        let previous = std::mem::take(&mut *state);
+        *state = Surfaces::default();
         drop(state);
+        let previous = std::mem::take(&mut *PACING.lock().unwrap_or_else(|e| e.into_inner()));
         drop(previous);
     }
 }
 
 pub(super) fn present(device: usize, chains: impl Iterator<Item = u64>) {
-    // A secondary render thread never waits for the primary window's timer.
+    // Even during a preview's wait, a larger window can take ownership.
+    // Its first uncontended present consumes the pending deadline reset.
+    let mut windows = surfaces();
+    let now = Instant::now();
+    if windows.select(device, chains, now) == Step::Ignore {
+        return;
+    }
     let Ok(mut state) = PACING.try_lock() else {
         return;
     };
-    let now = Instant::now();
-    let step = state.surfaces.select(device, chains, now);
-    if step == Step::Ignore {
-        return;
-    }
+    let reset = std::mem::take(&mut windows.pending_reset);
+    drop(windows);
     if state.limiter.is_none() {
         if state
             .last_failure
@@ -125,7 +127,7 @@ pub(super) fn present(device: usize, chains: impl Iterator<Item = u64>) {
         }
     }
     if let Some(limiter) = &mut state.limiter {
-        if step == Step::Reset {
+        if reset {
             limiter.reset();
         }
         limiter.wait();

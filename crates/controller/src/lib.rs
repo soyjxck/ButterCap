@@ -2,6 +2,7 @@
 mod addon;
 mod inject;
 mod launch;
+mod package;
 mod profiles;
 mod proxy;
 mod rate;
@@ -11,6 +12,7 @@ pub use inject::inject as inject_dxgi;
 pub use launch::{
     GameImage, LAYER_DLL, LAYER_JSON, LAYER_MANIFEST, LAYER_NAME, LaunchMode, layer_dir,
 };
+pub use package::WINDOWS_FILES;
 pub use profiles::{Book, Profile, same_path};
 pub use proxy::DxgiProxyState;
 pub use rate::{MAX, MIN, format_rate, parse_rate, period_ms};

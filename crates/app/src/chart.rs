@@ -9,10 +9,6 @@ use eframe::egui::{
 };
 use windows_sys::Win32::Foundation::HWND;
 
-const GRID: Color = Color::from_rgb(234, 215, 139);
-const TRACE: Color = Color::from_rgb(159, 83, 0);
-const TARGET: Color = Color::from_rgb(91, 66, 22);
-
 fn scale(high: f64) -> f64 {
     let rough = (if high <= 0. { 10. } else { high }) * 1.08 / 4.;
     let decade = 10f64.powf(rough.log10().floor());
@@ -28,7 +24,7 @@ fn tick(v: f64) -> String {
     format!("{} ms", s.trim_end_matches('0').trim_end_matches('.'))
 }
 
-fn dashed(p: &Painter, from: Pos2, end: f32, weight: f32) {
+fn dashed(p: &Painter, from: Pos2, end: f32, weight: f32, color: Color) {
     let mut x = from.x;
     while x < end {
         line(
@@ -36,55 +32,58 @@ fn dashed(p: &Painter, from: Pos2, end: f32, weight: f32) {
             pos2(x, from.y),
             pos2((x + 6.).min(end), from.y),
             weight,
-            TARGET,
+            color,
         );
         x += 10.;
     }
 }
 
 fn status(model: &Controller) -> (&'static str, Color) {
+    let c = model.theme.palette();
     if model.frozen {
-        ("Frozen", TEXT)
+        ("Frozen", c.secondary)
     } else if model.detached() {
-        ("Detached", TEXT)
+        ("Detached", c.secondary)
     } else if model.steam_waiting() {
-        ("Steam detected", TEXT)
+        ("Steam detected", c.secondary)
     } else if !model.mode().live() {
-        ("Launch only", TEXT)
+        ("Launch only", c.secondary)
     } else if model.active.session.is_none()
         && let Some(age) = model.launch_age()
     {
         if age.as_secs() >= 15 {
-            ("No frames", AMBER)
+            ("No frames", c.warning)
         } else {
-            ("Starting", TEXT)
+            ("Starting", c.secondary)
         }
     } else if model.active.session.is_none() {
-        ("Idle", TEXT)
+        ("Idle", c.secondary)
     } else if !model.applied {
-        ("Applying", AMBER)
+        ("Applying", c.warning)
     } else if !model.receiving {
-        ("Waiting", TEXT)
+        ("Waiting", c.secondary)
     } else {
-        ("Live", OLIVE)
+        ("Live", c.positive)
     }
 }
 
 pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
+    let c = model.theme.palette();
     let p = ui.painter().clone();
-    card(&p, bounds);
+    c.card(&p, bounds);
     let l = bounds.left() + 22.;
     let r = bounds.right() - 22.;
     let t = bounds.top();
-    let h = t + 34.;
-    let title = words(&p, pos2(l, h), "Frame times", bold(18.), INK);
+    let h = t + 30.;
+    let title = words(&p, pos2(l, h), "Frame times", bold(18.), c.text);
     let (label, color) = status(model);
-    p.circle_filled(pos2(title.right() + 18., h + 1.), 3.6, color);
-    words(
-        &p,
-        pos2(title.right() + 29., h + 1.),
-        label,
-        body(13.),
+    let status = p.layout_no_wrap(label.into(), bold(12.5), color);
+    let chip = rect(title.right() + 13., h - 12., status.size().x + 32., 24.);
+    p.rect_filled(chip, 12, c.surface.lerp_to_gamma(color, 0.10));
+    p.circle_filled(chip.left_center() + vec2(12., 0.), 3.3, color);
+    p.galley(
+        chip.left_center() + vec2(21., -status.size().y / 2.),
+        status,
         color,
     );
     let request = model.profile().request();
@@ -94,17 +93,17 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         (a, b) => period_ms(a.min(b)),
     };
     if budget > 0. {
-        dashed(&p, pos2(r - 249., h), r - 231., 2.);
+        dashed(&p, pos2(r - 259., h), r - 240., 1.8, c.target);
         words(
             &p,
-            pos2(r - 224., h),
+            pos2(r - 234., h),
             if ceiling > 0 && (request == 0 || request > ceiling) {
                 "Ceiling"
             } else {
                 "Target"
             },
-            body(12.5),
-            TEXT,
+            bold(12.5),
+            c.target,
         );
     }
     let ready = !model.frames.samples.is_empty();
@@ -113,7 +112,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     } else {
         ("Freeze graph", Glyph::Pause)
     };
-    if button(
+    if c.button(
         ui,
         rect(r - 172., h - 16., 32., 32.),
         pause,
@@ -125,7 +124,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     {
         model.freeze();
     }
-    if button(
+    if c.button(
         ui,
         rect(r - 139., h - 16., 32., 32.),
         "Clear history",
@@ -137,9 +136,9 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     {
         model.clear();
     }
-    if button(
+    if c.button(
         ui,
-        rect(r - 106., h - 16., 106., 32.),
+        rect(r - 104., h - 16., 110., 32.),
         "Export CSV",
         Some(Glyph::Export),
         Kind::Bare,
@@ -152,7 +151,11 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     }
 
     let f = &model.frames;
-    let col = (r - l) / 5.;
+    let compact = bounds.height() < 276.;
+    let stats = rect(l, t + 56., r - l, if compact { 60. } else { 68. });
+    p.rect_filled(stats, 9, c.well);
+    let col = stats.width() / 5.;
+    let inset = (col * 0.10).min(18.);
     for (i, (k, v)) in [
         ("Frame rate", f.fps),
         ("Average", f.mean_ms),
@@ -163,8 +166,24 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     .into_iter()
     .enumerate()
     {
-        let x = l + i as f32 * col;
-        words(&p, pos2(x, t + 73.), k, body(13.), TEXT);
+        let left = l + i as f32 * col;
+        if i > 0 {
+            line(
+                &p,
+                pos2(left, stats.top() + 12.),
+                pos2(left, stats.bottom() - 12.),
+                1.,
+                c.edge,
+            );
+        }
+        let x = left + inset;
+        words(
+            &p,
+            pos2(x, stats.center().y - 13.),
+            k,
+            body(12.5),
+            c.secondary,
+        );
         let value = if f.samples.is_empty() {
             "—".into()
         } else if i == 0 {
@@ -172,29 +191,37 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         } else {
             format!("{v:.2}")
         };
-        let font = if value.len() >= 7 || (col < 126. && value.len() >= 6) {
-            19.
+        let color = if f.samples.is_empty() {
+            c.secondary
+        } else if i == 0 {
+            c.trace
         } else {
-            24.
+            c.text
         };
-        let value = words(
-            &p,
-            pos2(x, t + 101.),
-            value,
-            bold(font),
-            if i == 0 && ready { TRACE } else { INK },
-        );
-        words(
-            &p,
-            pos2(value.right() + 5., t + 105.),
-            if i == 0 { "FPS" } else { "ms" },
-            body(12.5),
-            TEXT,
+        let unit = if i == 0 { "FPS" } else { "ms" };
+        let unit = p.layout_no_wrap(unit.into(), body(12.), c.secondary);
+        let available = col - inset * 2. - unit.size().x - 4.;
+        let size = if compact { 21. } else { 24. };
+        let mut number = p.layout_no_wrap(value.clone(), bold(size), color);
+        if number.size().x > available {
+            number = p.layout_no_wrap(
+                value,
+                bold((size * available / number.size().x).floor()),
+                color,
+            );
+        }
+        let base = stats.center().y + 10.;
+        let unit_x = x + number.size().x + 4.;
+        p.galley(pos2(x, base - number.size().y / 2.), number, color);
+        p.galley(
+            pos2(unit_x, base + 3. - unit.size().y / 2.),
+            unit,
+            c.secondary,
         );
     }
     let graph = Rect::from_min_max(
-        pos2(l + 51., t + 145.),
-        pos2(r - 15., bounds.bottom() - 45.),
+        pos2(l + 59., stats.bottom() + if compact { 19. } else { 25. }),
+        pos2(r - 15., bounds.bottom() - 38.),
     );
     let step = scale(f.max_ms.max(budget));
     let y = |ms: f64| graph.bottom() - graph.height() * (ms / (step * 4.)) as f32;
@@ -209,14 +236,14 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
             pos2(graph.left(), yy),
             pos2(graph.right(), yy),
             1.,
-            GRID,
+            c.edge,
         );
         p.text(
             pos2(graph.left() - 9., yy),
             Align2::RIGHT_CENTER,
             tick(v),
             body(12.),
-            TEXT,
+            c.secondary,
         );
     }
     for (i, label) in ["−10 s", "−7.5 s", "−5 s", "−2.5 s", "Now"]
@@ -224,6 +251,15 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         .enumerate()
     {
         let xx = graph.left() + graph.width() * i as f32 * 0.25;
+        if (1..4).contains(&i) {
+            line(
+                &p,
+                pos2(xx, graph.top()),
+                pos2(xx, graph.bottom()),
+                1.,
+                c.edge.gamma_multiply(0.5),
+            );
+        }
         p.text(
             pos2(xx, graph.bottom() + 17.),
             if i == 0 {
@@ -233,13 +269,22 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
             },
             label,
             body(12.),
-            TEXT,
+            c.secondary,
         );
     }
-    if budget > 0. {
-        dashed(&p, pos2(graph.left(), y(budget)), graph.right(), 1.6);
-    }
+    let draw_target = || {
+        if budget > 0. {
+            dashed(
+                &p,
+                pos2(graph.left(), y(budget)),
+                graph.right(),
+                1.5,
+                c.target,
+            );
+        }
+    };
     if f.samples.is_empty() {
+        draw_target();
         let label;
         let hint = if model.detached() {
             "Choose Attach to resume live control."
@@ -281,10 +326,26 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         } else {
             "Launch from Play options to see live frame times."
         };
-        let text = p.layout_no_wrap(hint.into(), body(14.), TEXT);
-        let message = Rect::from_center_size(graph.center(), text.size() + vec2(32., 16.));
-        p.rect_filled(message, 9, LIGHT);
-        p.galley(graph.center() - text.size() / 2., text, TEXT);
+        let text = p.layout(hint.into(), body(14.), c.text, graph.width() - 84.);
+        let message = Rect::from_center_size(graph.center(), text.size() + vec2(58., 16.));
+        p.rect(
+            message,
+            9,
+            c.surface,
+            Stroke::new(1_f32, c.edge),
+            StrokeKind::Inside,
+        );
+        icon(
+            &p,
+            message.left_center() + vec2(22., 0.),
+            Glyph::Trace,
+            c.trace,
+        );
+        p.galley(
+            message.left_center() + vec2(41., -text.size().y / 2.),
+            text,
+            c.text,
+        );
         return;
     }
     let hover = ui
@@ -303,13 +364,12 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     let end = curve[0];
     let mut fill = Mesh::default();
     fill.reserve_vertices(curve.len() * 2);
+    let top_fill = c.accent.gamma_multiply(0.32);
+    let bottom_fill = c.accent.gamma_multiply(0.04);
     for (i, pt) in curve.iter().enumerate() {
         let k = (i * 2) as u32;
-        fill.colored_vertex(*pt, GOLD);
-        fill.colored_vertex(
-            pos2(pt.x, graph.bottom()),
-            Color::from_rgba_unmultiplied(255, 220, 39, 34),
-        );
+        fill.colored_vertex(*pt, top_fill);
+        fill.colored_vertex(pos2(pt.x, graph.bottom()), bottom_fill);
         if i > 0 {
             fill.add_triangle(k - 2, k - 1, k);
             fill.add_triangle(k, k - 1, k + 1);
@@ -317,6 +377,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     }
     let trace = p.with_clip_rect(graph.expand(2.));
     trace.add(Shape::mesh(fill));
+    draw_target();
     let cursor = hover.and_then(|h| {
         if h.x < curve.last()?.x - 3. {
             return None;
@@ -329,23 +390,23 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         };
         Some((curve[i], f.samples[f.samples.len() - 1 - i]))
     });
-    trace.add(Shape::line(curve, Stroke::new(1.5_f32, TRACE)));
-    p.circle(end, 3.8, GOLD, Stroke::new(1.5_f32, INK));
+    trace.add(Shape::line(curve, Stroke::new(1.8_f32, c.trace)));
+    p.circle(end, 3.8, c.surface, Stroke::new(2_f32, c.trace));
     if let Some((point, sample)) = cursor {
         line(
             &p,
             pos2(point.x, graph.top()),
             pos2(point.x, graph.bottom()),
             1.3,
-            TEXT,
+            c.secondary,
         );
-        p.circle(point, 4., GOLD, Stroke::new(1.5_f32, INK));
+        p.circle(point, 4., c.surface, Stroke::new(2_f32, c.trace));
         let label = format!(
             "{:.3} ms   ·   {:.3} ms wait",
             f64::from(sample.duration_us) * 0.001,
             f64::from(sample.wait_us) * 0.001
         );
-        let text = p.layout_no_wrap(label, bold(13.), GOLD);
+        let text = p.layout_no_wrap(label, bold(13.), c.on_selected);
         let size = text.size() + vec2(22., 10.);
         let x = if point.x + size.x + 12. < graph.right() {
             point.x + 12.
@@ -353,8 +414,8 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
             point.x - 12. - size.x
         };
         let box_rect = Rect::from_min_size(pos2(x, graph.top() + 3.), size);
-        p.rect(box_rect, 8, INK, Stroke::NONE, StrokeKind::Inside);
-        p.galley(box_rect.center() - text.size() / 2., text, GOLD);
+        p.rect_filled(box_rect, 7, c.selected);
+        p.galley(box_rect.center() - text.size() / 2., text, c.on_selected);
     }
 }
 

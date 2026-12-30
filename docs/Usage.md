@@ -2,6 +2,21 @@
 
 ButterCap runs on Windows x64. Extract the complete ZIP to a folder you can write to and start **ButterCap.exe** as a normal user. Keep the app, demo, `graphics` and `vulkan` folders together. The standalone package needs no ReShade installation. Your settings go into `profiles.json` beside the app.
 
+## Appearance
+
+Open **Theme** in the title bar to switch between **Butter Yellow**, **Light** and **Dark**. Butter Yellow is the default. The controller saves your choice in `ButterCap.theme` beside the app, independently of game profiles. The Orbit renderer keeps its own yellow palette.
+
+## Updates
+
+Open **Guide** or press **F1**. A complete Windows build checks for a newer stable [GitHub release](https://github.com/soyjxck/ButterCap/releases/latest) on startup. Turn off **Check on startup** for manual checks only. The preference lives in `ButterCap.updates`. The check contacts GitHub without uploading game profiles or frame data.
+
+1. Choose **Check for updates** to check manually. If a newer version is available, the **Guide** button reads **Update**.
+2. Select **Download update**. ButterCap checks the size and SHA-256 digest against GitHub’s release metadata, then verifies the ZIP's project signature with its built-in public key. Closing the app before installation discards the download.
+3. Close Orbit and connected games. If you installed a managed DXGI proxy, use **Remove proxy** in the original version before upgrading. See [removal and recovery](#troubleshooting-and-removal).
+4. Choose **Install & restart**. ButterCap closes and a helper replaces the files from the Windows ZIP, then reopens the app. The previous build stays in a `ButterCap-backup-…` folder. Profiles, theme preferences and CSV exports stay in the active folder. If an update stops partway through, the next startup checks the saved recovery record and restores the previous package when needed. Keep the backup and recovery record until that succeeds. The helper and downloaded ZIP remain in a `.buttercap-worker-…` folder.
+
+The update needs write access and a complete portable folder. If the package layout changes, download and extract the complete ZIP manually. If you are upgrading from v0.5.0, use this manual route once. That release predates the updater.
+
 ## Try the limiter
 
 Select **Orbit demo**. Click the arrow beside **Start demo** to choose **Direct3D 11** or **OpenGL**, then press **Start demo**. The small Orbit window uses the corresponding ButterCap DLL. Stop the demo before changing renderers. ButterCap remembers the selected renderer. Select **60** and look for about **16.67 ms** between frames. Switch to **117** for about **8.55 ms**. This preset is a starting point just below a 120 Hz refresh rate. ButterCap does not change the display mode or VSync.
@@ -147,4 +162,8 @@ Changing the limit starts a fresh graph. **Applying** means the client has not a
 
 **Profiles do not save.** Use a writable folder. An unreadable or unsupported `profiles.json` is preserved and changes apply only to the current session. Close ButterCap, back up the file and move it aside to start fresh.
 
-**Remove a game.** Choose **Game setup** or **Play options** and then **Forget profile**. This clears the saved profile, releases a connected live cap and leaves the game running. A startup-only limit remains under the game’s control until you exit it. To remove ButterCap, close games launched with its layer, close the controller and remove the portable folder after saving any profiles or CSV files you want to keep.
+**Before replacing or deleting ButterCap**, close the games and remove any managed DXGI proxies using **Remove proxy** in the build that installed them. Keep that build until removal succeeds. It compares the installed DLL with its own copy, which can differ between releases. If you already upgraded, open the matching older release from a separate folder to perform removal. Preserve any original backup and ownership file if removal reports a mismatch.
+
+**Forget a game.** Choose **Game setup** or **Play options** and then **Forget profile**. This clears the saved profile and releases a connected live cap. It leaves game files, including any managed proxy and backup, in place. A startup-only limit remains under the game’s control until you exit it.
+
+**Remove ButterCap.** After removing managed proxies, close the controller and save any profiles or CSV files you want to keep. You can then remove the portable folder.

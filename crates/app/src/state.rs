@@ -1,6 +1,7 @@
 use crate::{
     platform,
     running::{Row, SteamStatus},
+    theme::Theme,
 };
 use buttercap_controller::{
     Book, GameImage, LaunchMode, MAX, MIN, Profile, format_rate, same_path,
@@ -19,6 +20,18 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::Foundation::HWND;
+
+fn session_mode(source: FrameSource) -> LaunchMode {
+    match source {
+        FrameSource::VulkanLayer => LaunchMode::Vulkan,
+        FrameSource::DxgiProxy => LaunchMode::DxgiProxy,
+        FrameSource::DxgiInjection
+        | FrameSource::D3d8Injection
+        | FrameSource::D3d9Injection
+        | FrameSource::OpenGlInjection => LaunchMode::DxgiInjection,
+        _ => LaunchMode::Integrated,
+    }
+}
 
 #[derive(Clone)]
 pub struct Target {
@@ -148,6 +161,8 @@ struct AttachJob {
 
 pub struct Controller {
     pub folder: PathBuf,
+    pub theme: Theme,
+    pub updates: crate::updates::Updates,
     pub targets: Vec<Target>,
     pub steam: SteamStatus,
     pub running_games: Vec<Row>,
@@ -195,6 +210,8 @@ impl Controller {
             .read_only()
             .then(|| "Unreadable profiles.json kept intact. Changes last for this session.".into());
         let mut result = Self {
+            theme: Theme::load(&folder),
+            updates: crate::updates::Updates::new(&folder),
             folder,
             active,
             edit,
@@ -232,7 +249,15 @@ impl Controller {
     pub fn set(&mut self, next: Profile) {
         let changed = self.profile() != next;
         if changed {
-            if self.book.set(&self.active.path, next).is_err() {
+            // An SDK game can connect before the user creates a profile.
+            // Remember its live mode only on the very first edit.
+            let path = &self.active.path;
+            let first_live_edit =
+                !self.active.demo && self.active.session.is_some() && !self.has_profile(path);
+            let mode = first_live_edit.then(|| self.mode());
+            if self.book.set(path, next).is_err()
+                || mode.is_some_and(|mode| self.book.set_launch_mode(path, mode).is_err())
+            {
                 self.inform("Unable to store that limit.");
                 return;
             }
@@ -303,6 +328,13 @@ impl Controller {
     }
     pub fn saving(&self) -> bool {
         self.dirty.is_some()
+    }
+
+    pub fn update_busy(&self) -> bool {
+        self.demo.is_some()
+            || !self.launches.is_empty()
+            || !self.attach_jobs.is_empty()
+            || !self.host.sessions().is_empty()
     }
 
     pub fn open_running(&mut self) {
@@ -634,6 +666,7 @@ impl Controller {
         }
     }
     pub fn tick(&mut self, editing: bool, minimized: bool) -> Duration {
+        self.updates.poll();
         let now = Instant::now();
         if self.dirty.is_some_and(|due| now >= due) {
             self.save();
@@ -735,11 +768,26 @@ impl Controller {
     }
 
     pub fn add_game(&mut self, path: &Path) {
+        let live_mode = if !self.has_profile(path) {
+            self.host
+                .sessions()
+                .iter()
+                .find(|session| same_path(&session.image_path, path))
+                .map(|session| session_mode(session.source))
+        } else {
+            None
+        };
         if GameImage::inspect(path).is_err()
             || same_path(&self.folder.join("ButterCap.exe"), path)
             || self.book.select_game(path).is_err()
         {
             self.inform("Choose the game’s local 32-bit or 64-bit EXE.");
+            return;
+        }
+        if let Some(mode) = live_mode
+            && self.book.set_launch_mode(path, mode).is_err()
+        {
+            self.inform("Unable to save the game launch mode.");
             return;
         }
         self.save();
@@ -824,21 +872,7 @@ impl Controller {
 
     pub fn mode(&self) -> LaunchMode {
         if let Some(session) = self.active.session.as_ref() {
-            return if session.source == FrameSource::VulkanLayer {
-                LaunchMode::Vulkan
-            } else if session.source == FrameSource::DxgiProxy {
-                LaunchMode::DxgiProxy
-            } else if matches!(
-                session.source,
-                FrameSource::DxgiInjection
-                    | FrameSource::D3d8Injection
-                    | FrameSource::D3d9Injection
-                    | FrameSource::OpenGlInjection
-            ) {
-                LaunchMode::DxgiInjection
-            } else {
-                LaunchMode::Integrated
-            };
+            return session_mode(session.source);
         }
         if self.active.demo {
             return LaunchMode::Integrated;

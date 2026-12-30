@@ -1,22 +1,280 @@
-//! The desktop palette and the small set of controls shared by both panels.
+//! Portable appearance preference, semantic colors and shared desktop controls.
 use eframe::egui::{
     self, Align2, Color32 as Color, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2,
     Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use std::{fs, hash::Hash};
+use std::{
+    fs::{self, File},
+    hash::Hash,
+    io::{self, Read, Write},
+    path::Path,
+};
 
-pub const BUTTER: Color = Color::from_rgb(255, 232, 133);
-pub const GOLD: Color = Color::from_rgb(255, 213, 66);
-pub const CARD: Color = Color::from_rgb(255, 249, 221);
-pub const CREAM: Color = Color::from_rgb(255, 253, 239);
-pub const LIGHT: Color = Color::from_rgb(255, 240, 162);
-pub const EDGE: Color = Color::from_rgb(229, 193, 76);
-pub const BORDER: Color = Color::from_rgb(180, 125, 20);
-pub const INK: Color = Color::from_rgb(56, 38, 7);
-pub const TEXT: Color = Color::from_rgb(107, 73, 13);
-pub const MUTED: Color = Color::from_rgb(167, 142, 92);
-pub const OLIVE: Color = Color::from_rgb(76, 90, 10);
-pub const AMBER: Color = Color::from_rgb(153, 56, 4);
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    ButterYellow,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [Self; 3] = [Self::ButterYellow, Self::Light, Self::Dark];
+    const FILE: &str = "ButterCap.theme";
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ButterYellow => "Butter Yellow",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    // A single, app-wide value beside the EXE. Loading or changing appearance
+    // never rewrites the profile book, including books from older releases.
+    pub fn load(folder: &Path) -> Self {
+        let mut name = String::new();
+        if let Ok(file) = File::open(folder.join(Self::FILE))
+            && file.take(64).read_to_string(&mut name).is_ok()
+            && name.len() < 64
+            && let Some(theme) = Self::ALL.into_iter().find(|t| t.name() == name.trim())
+        {
+            return theme;
+        }
+        Self::default()
+    }
+
+    pub fn save(self, folder: &Path) -> io::Result<()> {
+        let tmp = folder.join(format!("{}.{}.tmp", Self::FILE, std::process::id()));
+        let mut file = File::create_new(&tmp)?;
+        let result = writeln!(file, "{}", self.name());
+        drop(file);
+        let result = result.and_then(|()| fs::rename(&tmp, folder.join(Self::FILE)));
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    }
+
+    pub fn palette(self) -> &'static Palette {
+        match self {
+            Self::ButterYellow => &BUTTER,
+            Self::Light => &LIGHT,
+            Self::Dark => &DARK,
+        }
+    }
+
+    pub fn menu(self, ui: &mut Ui, bounds: Rect) -> Option<Self> {
+        let c = self.palette();
+        let id = egui::Id::new("theme menu");
+        let trigger = action(ui, "theme", bounds, true, || {
+            WidgetInfo::labeled(
+                WidgetType::ComboBox,
+                true,
+                format!("Theme, {}", self.name()),
+            )
+        });
+        let p = ui.painter();
+        if trigger.hovered() || egui::Popup::is_id_open(ui.ctx(), id) {
+            p.rect_filled(bounds, 8, c.hover);
+        }
+        let center = bounds.center();
+        let disc = center - vec2(34., 0.);
+        p.circle_stroke(disc, 7., Stroke::new(1.5_f32, c.text));
+        p.with_clip_rect(Rect::from_min_size(disc - vec2(8., 8.), vec2(8., 16.)))
+            .circle_filled(disc, 7., c.text);
+        middle(p, center, "Theme", bold(13.5), c.text);
+        icon(p, center + vec2(34., 0.), Glyph::Down, c.text);
+        c.focus(p, &trigger, 9);
+        let trigger = trigger.on_hover_text(format!("Change theme  ·  {}", self.name()));
+        let mut choice = None;
+        egui::Popup::menu(&trigger)
+            .id(id)
+            .gap(5.)
+            .width(210.)
+            .frame(egui::Frame::popup(ui.style()).inner_margin(6))
+            .show(|ui| {
+                for theme in Self::ALL {
+                    let selected = theme == self;
+                    let (row, response) = ui.allocate_exact_size(vec2(198., 40.), Sense::click());
+                    response.widget_info(|| {
+                        WidgetInfo::selected(WidgetType::RadioButton, true, selected, theme.name())
+                    });
+                    let p = ui.painter();
+                    if response.hovered() || selected {
+                        p.rect_filled(row, 7, if response.hovered() { c.hover } else { c.well });
+                    }
+                    let preview = theme.palette();
+                    let at = row.left_center();
+                    let swatch = Rect::from_center_size(at + vec2(25., 0.), vec2(28., 22.));
+                    p.rect(
+                        swatch,
+                        5,
+                        preview.canvas,
+                        Stroke::new(1_f32, preview.outline),
+                        StrokeKind::Inside,
+                    );
+                    p.rect_filled(swatch.shrink(4.), 2, preview.surface);
+                    p.rect_filled(
+                        swatch.shrink(4.).with_max_x(swatch.left() + 11.),
+                        2,
+                        preview.accent,
+                    );
+                    words(p, at + vec2(50., 0.), theme.name(), bold(14.), c.text);
+                    if selected {
+                        icon(p, row.right_center() - vec2(19., 0.), Glyph::Check, c.trace);
+                    }
+                    c.focus(p, &response, 8);
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        choice = Some(theme);
+                        ui.close();
+                    }
+                }
+            });
+        choice
+    }
+
+    pub fn apply(self, ctx: &egui::Context) {
+        let c = self.palette();
+        let (mode, mut visuals) = match self {
+            Self::Dark => (egui::Theme::Dark, egui::Visuals::dark()),
+            _ => (egui::Theme::Light, egui::Visuals::light()),
+        };
+        visuals.override_text_color = Some(c.text);
+        visuals.weak_text_color = Some(c.secondary);
+        visuals.window_fill = c.surface;
+        visuals.panel_fill = c.canvas;
+        visuals.extreme_bg_color = c.input;
+        visuals.text_edit_bg_color = Some(c.input);
+        visuals.faint_bg_color = c.well;
+        visuals.code_bg_color = c.well;
+        visuals.warn_fg_color = c.warning;
+        visuals.error_fg_color = c.warning;
+        visuals.hyperlink_color = c.trace;
+        visuals.selection.bg_fill = c.hover;
+        visuals.selection.stroke = Stroke::new(1.5_f32, c.text);
+        visuals.window_stroke = Stroke::new(1_f32, c.edge);
+        visuals.window_corner_radius = 14.into();
+        visuals.menu_corner_radius = 10.into();
+        visuals.text_cursor.stroke = Stroke::new(1.6_f32, c.text);
+        let widgets = &mut visuals.widgets;
+        for (widget, fill, border) in [
+            (&mut widgets.noninteractive, c.surface, c.edge),
+            (&mut widgets.inactive, c.well, c.edge),
+            (&mut widgets.hovered, c.hover, c.outline),
+            (&mut widgets.active, c.hover, c.trace),
+            (&mut widgets.open, c.hover, c.trace),
+        ] {
+            widget.fg_stroke.color = c.text;
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke.color = border;
+        }
+        ctx.set_visuals_of(mode, visuals);
+        ctx.set_theme(mode);
+        ctx.request_repaint();
+    }
+}
+
+pub struct Palette {
+    pub canvas: Color,
+    pub bar: Color,
+    pub surface: Color,
+    pub input: Color,
+    pub well: Color,
+    pub hover: Color,
+    pub edge: Color,
+    pub outline: Color,
+    pub text: Color,
+    pub secondary: Color,
+    pub disabled: Color,
+    pub accent: Color,
+    pub on_accent: Color,
+    pub selected: Color,
+    pub on_selected: Color,
+    pub trace: Color,
+    pub target: Color,
+    pub positive: Color,
+    pub warning: Color,
+    pub backdrop: Color,
+}
+
+const fn rgb(hex: u32) -> Color {
+    Color::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+const BUTTER: Palette = Palette {
+    canvas: rgb(0xffefaf),
+    bar: rgb(0xffd64e),
+    surface: rgb(0xfffcf0),
+    input: rgb(0xfffefa),
+    well: rgb(0xfff3c8),
+    hover: rgb(0xffe58d),
+    edge: rgb(0xe5ce83),
+    outline: rgb(0xa67c20),
+    text: rgb(0x302409),
+    secondary: rgb(0x695424),
+    disabled: rgb(0x807046),
+    accent: rgb(0xffd044),
+    on_accent: rgb(0x302409),
+    selected: rgb(0x382a0f),
+    on_selected: rgb(0xffdf6e),
+    trace: rgb(0x9b5205),
+    target: rgb(0x52516f),
+    positive: rgb(0x11673e),
+    warning: rgb(0xa13714),
+    backdrop: Color::from_rgba_premultiplied(28, 21, 7, 139),
+};
+
+const LIGHT: Palette = Palette {
+    canvas: rgb(0xeff2f7),
+    bar: rgb(0xffffff),
+    surface: rgb(0xffffff),
+    input: rgb(0xfbfcff),
+    well: rgb(0xf0f4fa),
+    hover: rgb(0xdce8ff),
+    edge: rgb(0xd1d9e6),
+    outline: rgb(0x7e8faa),
+    text: rgb(0x17233b),
+    secondary: rgb(0x4c5c75),
+    disabled: rgb(0x64728a),
+    accent: rgb(0x204db8),
+    on_accent: rgb(0xffffff),
+    selected: rgb(0x223967),
+    on_selected: rgb(0xffffff),
+    trace: rgb(0x214fbf),
+    target: rgb(0x85542e),
+    positive: rgb(0x086745),
+    warning: rgb(0xa3361a),
+    backdrop: Color::from_rgba_premultiplied(8, 13, 24, 123),
+};
+
+const DARK: Palette = Palette {
+    canvas: rgb(0x11151d),
+    bar: rgb(0x1b212c),
+    surface: rgb(0x1d2430),
+    input: rgb(0x141a23),
+    well: rgb(0x283243),
+    hover: rgb(0x384d70),
+    edge: rgb(0x3c485c),
+    outline: rgb(0x72849f),
+    text: rgb(0xf4f7fc),
+    secondary: rgb(0xb7c4d9),
+    disabled: rgb(0x8d9bb1),
+    accent: rgb(0xaac6ff),
+    on_accent: rgb(0x10203c),
+    selected: rgb(0xaac6ff),
+    on_selected: rgb(0x10203c),
+    trace: rgb(0x94baff),
+    target: rgb(0xffca80),
+    positive: rgb(0x76e3b8),
+    warning: rgb(0xffad8f),
+    backdrop: Color::from_black_alpha(155),
+};
+
 pub const PRESETS: [u32; 6] = [30, 60, 90, 117, 120, 144];
 const HEAVY: &str = "Segoe Semibold";
 
@@ -41,35 +299,7 @@ pub fn configure(ctx: &egui::Context) {
     let fallback = fonts.families[&normal].clone();
     fonts.families.entry(heavy).or_default().extend(fallback);
     ctx.set_fonts(fonts);
-    let mut visuals = egui::Visuals::light();
-    visuals.override_text_color = Some(INK);
-    visuals.window_fill = CARD;
-    visuals.panel_fill = BUTTER;
-    visuals.extreme_bg_color = CREAM;
-    visuals.faint_bg_color = LIGHT;
-    visuals.code_bg_color = LIGHT;
-    visuals.hyperlink_color = AMBER;
-    visuals.selection.bg_fill = GOLD;
-    visuals.selection.stroke = Stroke::new(1.5_f32, INK);
-    visuals.window_stroke = Stroke::new(1_f32, BORDER);
-    visuals.text_cursor.stroke = Stroke::new(1.6_f32, INK);
-    for option in [
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-        &mut visuals.widgets.open,
-    ] {
-        option.fg_stroke.color = INK;
-        option.bg_fill = LIGHT;
-        option.weak_bg_fill = LIGHT;
-        option.bg_stroke.color = BORDER;
-    }
-    visuals.widgets.hovered.bg_fill = GOLD;
-    visuals.widgets.hovered.weak_bg_fill = GOLD;
-    visuals.widgets.active.bg_fill = GOLD;
-    visuals.widgets.active.weak_bg_fill = GOLD;
-    ctx.set_visuals(visuals);
-    ctx.style_mut(|style| {
+    ctx.all_styles_mut(|style| {
         style.text_styles.insert(egui::TextStyle::Body, body(14.));
         style.text_styles.insert(egui::TextStyle::Button, bold(14.));
         style.explanation_tooltips = false;
@@ -86,32 +316,25 @@ pub fn bold(px: f32) -> FontId {
 pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
-pub fn card(p: &Painter, bounds: Rect) {
-    p.rect(
-        bounds,
-        16,
-        CARD,
-        Stroke::new(1_f32, EDGE),
-        StrokeKind::Inside,
-    );
-}
 pub fn words(p: &Painter, xy: Pos2, text: impl ToString, font: FontId, color: Color) -> Rect {
     p.text(xy, Align2::LEFT_CENTER, text, font, color)
 }
 pub fn middle(p: &Painter, xy: Pos2, text: impl ToString, font: FontId, color: Color) {
     p.text(xy, Align2::CENTER_CENTER, text, font, color);
 }
-pub fn clipped(p: &Painter, bounds: Rect, label: &str, font: FontId, color: Color) {
+pub fn clipped(p: &Painter, bounds: Rect, label: &str, font: FontId, color: Color) -> bool {
     let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
     job.wrap.max_width = bounds.width().max(1.);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     let text = p.layout_job(job);
+    let elided = text.elided;
     p.galley(
         pos2(bounds.left(), bounds.center().y - text.size().y / 2.),
         text,
         color,
     );
+    elided
 }
 pub fn line(p: &Painter, a: Pos2, b: Pos2, thickness: f32, color: Color) {
     p.line_segment([a, b], Stroke::new(thickness, color));
@@ -133,6 +356,8 @@ pub enum Glyph {
     Pause,
     Reset,
     Export,
+    Trace,
+    Settings,
     Check,
 }
 
@@ -243,11 +468,34 @@ pub fn icon(p: &Painter, at: Pos2, glyph: Glyph, color: Color) {
             path(&[(-4., -1.), (0., 3.), (4., -1.)], 1.6);
             path(&[(-7., 2.), (-7., 6.), (7., 6.), (7., 2.)], 1.6);
         }
+        Glyph::Trace => path(
+            &[
+                (-10., 1.),
+                (-5., 1.),
+                (-2., -7.),
+                (2., 7.),
+                (5., -1.),
+                (10., -1.),
+            ],
+            1.7,
+        ),
+        Glyph::Settings => {
+            for (y, x) in [(-5., 3.), (0., -3.), (5., 1.)] {
+                line(p, v(-8., y), v(8., y), 1.4, color);
+                p.circle_filled(v(x, y), 2.1, color);
+            }
+        }
         Glyph::Check => path(&[(-6., 0.), (-2., 4.), (6., -5.)], 2.1),
     }
 }
 
-pub fn action(ui: &mut Ui, id: impl Hash, bounds: Rect, label: &str, enabled: bool) -> Response {
+pub fn action(
+    ui: &mut Ui,
+    id: impl Hash,
+    bounds: Rect,
+    enabled: bool,
+    info: impl Fn() -> WidgetInfo,
+) -> Response {
     let response = ui.interact(
         bounds,
         ui.id().with(id),
@@ -257,104 +505,128 @@ pub fn action(ui: &mut Ui, id: impl Hash, bounds: Rect, label: &str, enabled: bo
             Sense::hover()
         },
     );
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    response.widget_info(info);
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         response
     }
 }
-pub fn focus(p: &Painter, response: &Response, radius: u8) {
-    if response.has_focus() {
-        p.rect_stroke(
-            response.rect.expand(2.),
-            radius,
-            Stroke::new(1.6_f32, INK),
-            StrokeKind::Outside,
-        );
-    }
-}
 #[derive(Clone, Copy)]
 pub enum Kind {
-    Gold,
-    Pale,
-    Dark,
+    Primary,
+    Secondary,
+    Strong,
     Bare,
-    Preset,
+    Choice(bool),
 }
 
-pub fn button(
-    ui: &mut Ui,
-    bounds: Rect,
-    label: &str,
-    glyph: Option<Glyph>,
-    kind: Kind,
-    enabled: bool,
-) -> Response {
-    let response = action(ui, label, bounds, label, enabled);
-    let p = ui.painter();
-    let (mut bg, mut edge, mut fg) = match kind {
-        Kind::Gold => (GOLD, BORDER, INK),
-        Kind::Pale => (LIGHT, EDGE, INK),
-        Kind::Dark => (INK, INK, GOLD),
-        Kind::Bare => (Color::TRANSPARENT, Color::TRANSPARENT, TEXT),
-        Kind::Preset => (LIGHT, EDGE, INK),
-    };
-    let visible_label = glyph.is_none() || bounds.width() > 54.;
-    if !enabled {
-        fg = MUTED;
-        if !matches!(kind, Kind::Bare) {
-            bg = CARD;
-            edge = EDGE;
+impl Palette {
+    pub fn card(&self, p: &Painter, bounds: Rect) {
+        p.rect(
+            bounds,
+            14,
+            self.surface,
+            Stroke::new(1_f32, self.edge),
+            StrokeKind::Inside,
+        );
+    }
+
+    pub fn focus(&self, p: &Painter, response: &Response, radius: u8) {
+        if response.has_focus() {
+            p.rect_stroke(
+                response.rect.expand(1.5),
+                radius,
+                Stroke::new(1.6_f32, self.trace),
+                StrokeKind::Outside,
+            );
         }
-    } else if response.is_pointer_button_down_on() {
-        bg = INK;
-        fg = GOLD;
-        edge = INK;
-    } else if response.hovered() {
-        (bg, edge) = match kind {
-            Kind::Bare => (LIGHT, Color::TRANSPARENT),
-            Kind::Gold => (Color::from_rgb(255, 195, 27), BORDER),
-            Kind::Pale | Kind::Preset => (GOLD, BORDER),
-            Kind::Dark => (TEXT, TEXT),
+    }
+
+    pub fn button(
+        &self,
+        ui: &mut Ui,
+        bounds: Rect,
+        label: &str,
+        glyph: Option<Glyph>,
+        kind: Kind,
+        enabled: bool,
+    ) -> Response {
+        let response = action(ui, label, bounds, enabled, || match kind {
+            Kind::Choice(selected) => {
+                WidgetInfo::selected(WidgetType::SelectableLabel, enabled, selected, label)
+            }
+            _ => WidgetInfo::labeled(WidgetType::Button, enabled, label),
+        });
+        let p = ui.painter();
+        let clear = Color::TRANSPARENT;
+        let (mut bg, mut edge, mut fg) = match kind {
+            Kind::Primary => (
+                self.accent,
+                self.accent.lerp_to_gamma(self.on_accent, 0.15),
+                self.on_accent,
+            ),
+            Kind::Secondary => (self.surface, self.edge, self.text),
+            Kind::Strong | Kind::Choice(true) => (self.selected, self.selected, self.on_selected),
+            Kind::Bare if bounds.height() > 50. => (clear, clear, self.text),
+            Kind::Bare => (clear, clear, self.secondary),
+            Kind::Choice(false) => (self.well, self.edge, self.text),
         };
-    }
-    p.rect(bounds, 10, bg, Stroke::new(1_f32, edge), StrokeKind::Inside);
-    let font = bold(if matches!(kind, Kind::Bare) { 13. } else { 15. });
-    let title = p.layout_no_wrap(
-        if visible_label {
-            label.into()
+        if !enabled {
+            fg = self.disabled;
+            if !matches!(kind, Kind::Bare) {
+                bg = self.well;
+                edge = self.edge;
+            }
+        } else if response.hovered() || response.is_pointer_button_down_on() {
+            match kind {
+                Kind::Primary | Kind::Strong | Kind::Choice(true) => {
+                    bg = bg.lerp_to_gamma(fg, 0.09);
+                    edge = self.outline;
+                }
+                Kind::Bare => {
+                    bg = self.hover;
+                    fg = self.text;
+                }
+                _ => {
+                    bg = self.hover;
+                    edge = self.outline;
+                }
+            }
+            if response.is_pointer_button_down_on() {
+                bg = bg.lerp_to_gamma(fg, 0.10);
+            }
+        }
+        let radius = if bounds.height() > 50. { 11 } else { 8 };
+        p.rect(
+            bounds,
+            radius,
+            bg,
+            Stroke::new(1_f32, edge),
+            StrokeKind::Inside,
+        );
+        let show_text = glyph.is_none() || bounds.width() > 54.;
+        let center = bounds.center();
+        if show_text {
+            let size = match kind {
+                Kind::Bare if bounds.height() <= 50. => 13.5,
+                Kind::Choice(_) if bounds.height() < 40. => 13.,
+                _ => 15.,
+            };
+            let title = p.layout_no_wrap(label.into(), bold(size), fg);
+            let offset = if glyph.is_some() { 12. } else { 0. };
+            if let Some(g) = glyph {
+                icon(p, center - vec2(title.size().x / 2. + 4., 0.), g, fg);
+            }
+            p.galley(center - title.size() / 2. + vec2(offset, 0.), title, fg);
+        } else if let Some(g) = glyph {
+            icon(p, center, g, fg);
+        }
+        self.focus(p, &response, radius + 1);
+        if show_text {
+            response
         } else {
-            String::new()
-        },
-        font,
-        fg,
-    );
-    let spacing: f32 = if matches!(kind, Kind::Bare) { 20. } else { 24. };
-    let offset = if glyph.is_some() && visible_label {
-        spacing / 2.
-    } else {
-        0.
-    };
-    if let Some(g) = glyph {
-        icon(
-            p,
-            bounds.center() - vec2(title.size().x / 2. + (offset - 4.).max(0.), 0.),
-            g,
-            fg,
-        );
-    }
-    if visible_label {
-        p.galley(
-            bounds.center() - title.size() / 2. + vec2(offset, 0.),
-            title,
-            fg,
-        );
-    }
-    focus(p, &response, 11);
-    if visible_label {
-        response
-    } else {
-        response.on_hover_text(label)
+            response.on_hover_text(label)
+        }
     }
 }

@@ -7,3 +7,9 @@
 *.pdb
 profiles.json
 profiles.json.*.tmp
+ButterCap.theme
+ButterCap.theme.*.tmp
+ButterCap.updates
+ButterCap.update-pending
+.buttercap-worker-*/
+ButterCap-backup-*/
