@@ -185,6 +185,7 @@ fn sources(root: &Path) -> Result<Vec<PathBuf>> {
         "docs/Integration.md",
         "docs/Design.md",
         "docs/Verification.md",
+        "docs/ButterCap-icon.png",
         "docs/ButterCap.png",
         "docs/Orbit.png",
         "docs/OrbitOpenGL.png",
