@@ -15,16 +15,19 @@ cargo fmt --all -- --check
 cargo xtask test
 ```
 
-`cargo xtask test` runs the workspace tests one thread at a time, including the checks that need the local pipe. It also builds the x64 Rust DLL, loads it into the test process and calls the public SDK functions. This covers the following behavior.
+`cargo xtask test` runs the workspace tests one thread at a time, including the checks that need the local pipe. It also builds the x64 Rust DLL, loads it into the test process and calls the public SDK functions. The [Windows workflow](../.github/workflows/ci.yml) runs formatting, this suite and the x86 presentation, IPC and limiter tests on pushes and pull requests. Release builds require the same checks.
 
 - Exact integer and fractional deadlines, wake-up errors, stall rebasing, resets, local ceilings and interval conversion.
 - Full-path profiles, case and separator matching, migration of the version 1 JSON file, bad rates and preservation of unrecognized files.
 - Game image identification, launch modes, supported arguments, missing layer files and preservation of the child’s existing Vulkan settings.
 - Construction of managed DXGI filenames within the selected directory. The suite does not exercise installation, refusal while a game is running, rollback or restoration.
 - Native DLL table size, supported API values, invalid graphics objects and the DXGI decision to skip test and nonblocking presents.
+- Direct3D 8 callback selection with simulated wait times and Direct3D 9 swap-chain argument forwarding through a local test function.
+- Rollback after a read-only file interrupts an update, including retry after a changed file becomes writable.
 - Runtime DXGI/D3D8 injection path validation, matching hook architecture, selected-child process loading and clean failure handling.
 - Vulkan loader negotiation and dispatch, surface selection and primary-chain handoff. Tests for legacy clients and add-ons are kept separate from the shipped controller.
-- Packet layout and validation, queue overflow, chronological history, target changes, frozen snapshots, statistics and CSV.
+- Packet layout and validation, overflow across cap changes, ten-second history at capacity, statistics and CSV.
+- Saved launch methods, selection between two processes with the same executable and frozen CSV export after disconnection.
 - Simulated pointer and keyboard input through the real egui controls. Windows input is untouched.
 - An actual Windows pipe listener, SDK and add-on clients, controller restart, a stalled handshake and cleanup.
 - SDK requests above and below a local 60 FPS ceiling, an independently loaded DLL and release of the remote limit when the host closes.

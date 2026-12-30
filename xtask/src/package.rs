@@ -166,6 +166,7 @@ fn sources(root: &Path) -> Result<Vec<PathBuf>> {
         ".gitattributes",
         "LICENSE",
         "README.md",
+        ".github/workflows/ci.yml",
         ".github/workflows/release.yml",
         "tools/sign-update.ps1",
         "assets/ButterCap.ico",

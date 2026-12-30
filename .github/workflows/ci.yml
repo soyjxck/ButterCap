@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    # The release workflow calls these checks before packaging version tags.
+    tags-ignore: ["v*"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust and Windows targets
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+          components: rustfmt
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Test workspace and native SDK on x64
+        run: cargo xtask test
+
+      - name: Test presentation callbacks, IPC and timing on x86
+        run: >-
+          cargo test --locked --release --target i686-pc-windows-msvc
+          -p buttercap-dxgi-proxy -p buttercap-ipc -p buttercap-limiter
+          -- --include-ignored --test-threads=1

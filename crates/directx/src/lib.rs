@@ -4,17 +4,14 @@
 #![cfg(windows)]
 #![allow(non_snake_case)]
 
-use buttercap_limiter::presenter::{entries, pace};
+use buttercap_limiter::presenter::{dxgi_may_wait, entries, pace};
 use buttercap_present::{Data, DirectXApi, Handle};
 use windows::{
     Win32::{
         Foundation::{E_POINTER, HWND},
         Graphics::{
             Direct3D9::IDirect3DDevice9,
-            Dxgi::{
-                DXGI_PRESENT, DXGI_PRESENT_DO_NOT_WAIT, DXGI_PRESENT_TEST, IDXGISwapChain,
-                IDXGISwapChain1,
-            },
+            Dxgi::{DXGI_PRESENT, IDXGISwapChain, IDXGISwapChain1},
         },
     },
     core::Interface,
@@ -32,10 +29,6 @@ static API: DirectXApi = DirectXApi {
 #[unsafe(no_mangle)]
 pub extern "C" fn bc_directx_v1() -> *const DirectXApi {
     &API
-}
-
-fn may_wait(flags: u32) -> bool {
-    flags & (DXGI_PRESENT_TEST.0 | DXGI_PRESENT_DO_NOT_WAIT.0) == 0
 }
 
 unsafe extern "C" fn present9(
@@ -71,7 +64,7 @@ unsafe extern "C" fn present(context: Handle, chain: Handle, sync: u32, flags: u
         let Some(dxgi) = IDXGISwapChain::from_raw_borrowed(&chain) else {
             return E_POINTER.0;
         };
-        if may_wait(flags) {
+        if dxgi_may_wait(flags) {
             pace(context, 10..=12);
         }
         dxgi.Present(sync, DXGI_PRESENT(flags)).0
@@ -94,7 +87,7 @@ unsafe extern "C" fn present1(
         let Some(dxgi) = IDXGISwapChain1::from_raw_borrowed(&chain) else {
             return E_POINTER.0;
         };
-        if may_wait(flags) {
+        if dxgi_may_wait(flags) {
             pace(context, 10..=12);
         }
         dxgi.Present1(sync, DXGI_PRESENT(flags), parameters.cast())
@@ -121,13 +114,14 @@ pub unsafe extern "C" fn bc_godot_directx_init(
 mod tests {
     use super::*;
     use std::ptr::{null, null_mut};
+    use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT_DO_NOT_WAIT, DXGI_PRESENT_TEST};
 
     #[test]
     fn probes_and_nonblocking_presents_skip_the_wait() {
-        assert!(may_wait(0));
-        assert!(may_wait(0x200));
-        assert!(!may_wait(DXGI_PRESENT_TEST.0));
-        assert!(!may_wait(DXGI_PRESENT_DO_NOT_WAIT.0 | 0x200));
+        assert!(dxgi_may_wait(0));
+        assert!(dxgi_may_wait(0x200));
+        assert!(!dxgi_may_wait(DXGI_PRESENT_TEST.0));
+        assert!(!dxgi_may_wait(DXGI_PRESENT_DO_NOT_WAIT.0 | 0x200));
     }
 
     #[test]

@@ -37,6 +37,22 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn restore_file(backup: &Path, target: &Path) -> io::Result<()> {
+    let original = fs::read(backup)?;
+    // The file that stopped the update may be read-only or still in use.
+    // It can stay in place if it already has the original contents.
+    match fs::read(target) {
+        Ok(current) if current == original => return Ok(()),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
+    temporary.write_all(&original)?;
+    temporary.as_file().sync_all()?;
+    replace(temporary.path(), target)
+}
+
 /// Resolve a recorded transaction before opening the controller or loading DLLs.
 pub(super) fn recover(folder: &Path) -> Result<()> {
     let marker = folder.join(MARKER);
@@ -62,16 +78,13 @@ pub(super) fn recover(folder: &Path) -> Result<()> {
     );
     let current = folder.join(APP);
     // The executable is committed last. If it is unchanged, replacement was
-    // interrupted and every other package file must be restored. A changed
+    // interrupted and any changed package files must be restored. A changed
     // executable means all preceding file replacements completed.
     if fs::read(&current)? == fs::read(backup.join(APP))? {
         for &name in WINDOWS_FILES {
             if name != APP {
-                let target = folder.join(name);
-                let mut temporary = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
-                io::copy(&mut File::open(backup.join(name))?, temporary.as_file_mut())?;
-                temporary.as_file().sync_all()?;
-                replace(temporary.path(), &target)?;
+                restore_file(&backup.join(name), &folder.join(name))
+                    .with_context(|| format!("Could not restore {name}"))?;
             }
         }
     }
@@ -249,6 +262,82 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, value).unwrap();
         }
+    }
+
+    fn make_read_only(path: &Path) -> fs::Permissions {
+        let original = fs::metadata(path).unwrap().permissions();
+        let mut permissions = original.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(path, permissions).unwrap();
+        original
+    }
+
+    #[test]
+    fn failed_update_skips_unchanged_read_only_file_during_rollback() {
+        let dir = fixture();
+        let folder = dir.path();
+        write_package(folder, b"old");
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for &name in WINDOWS_FILES {
+            zip.start_file(
+                format!("ButterCap/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(b"new").unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        // Several files are replaced before the updater reaches Usage.md.
+        let path = folder.join("Usage.md");
+        let permissions = make_read_only(&path);
+        let failure = apply_in_folder(folder, &bytes).unwrap_err();
+        let backup = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("ButterCap-backup-")
+            })
+            .unwrap();
+        let pending = folder.join(MARKER).exists();
+        let startup = recover(folder);
+        // Windows copies the read-only attribute to the backup too.
+        fs::set_permissions(&path, permissions.clone()).unwrap();
+        fs::set_permissions(backup.join("Usage.md"), permissions).unwrap();
+        assert!(!pending, "{failure:#}");
+        startup.unwrap();
+        assert!(!folder.join(MARKER).exists());
+        for &name in WINDOWS_FILES {
+            assert_eq!(fs::read(folder.join(name)).unwrap(), b"old");
+            assert_eq!(fs::read(backup.join(name)).unwrap(), b"old");
+        }
+    }
+
+    #[test]
+    fn pending_rollback_retries_changed_files_and_restores_missing_files() {
+        let dir = fixture();
+        let folder = dir.path();
+        let backup = "ButterCap-backup-0.5.0-fixture";
+        write_package(folder, b"old");
+        write_package(&folder.join(backup), b"old");
+        let marker = folder.join(MARKER);
+        fs::write(&marker, backup).unwrap();
+        let changed = folder.join("Usage.md");
+        let missing = folder.join("sdk/Integration.md");
+        fs::write(&changed, b"new").unwrap();
+        fs::remove_file(&missing).unwrap();
+        let permissions = make_read_only(&changed);
+        let failure = recover(folder);
+        fs::set_permissions(&changed, permissions).unwrap();
+        assert!(failure.is_err());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), backup);
+        recover(folder).unwrap();
+        assert_eq!(fs::read(changed).unwrap(), b"old");
+        assert_eq!(fs::read(missing).unwrap(), b"old");
+        assert!(!marker.exists());
+        recover(folder).unwrap();
     }
 
     #[test]

@@ -331,12 +331,17 @@ mod tests {
         assert!(image.check_layer(&root).is_err());
         fs::write(dir.join(LAYER_MANIFEST), b"{}").unwrap();
         assert!(image.command(&root, LaunchMode::Vulkan, 0).is_err());
-        let command = image
-            .command(&root, LaunchMode::Integrated, 60_000)
-            .unwrap();
-        assert_eq!(command.get_program(), path);
-        assert_eq!(command.get_args().count(), 0);
-        assert_eq!(command.get_envs().count(), 0);
+        let command = image.command(&root, LaunchMode::Integrated, 60_000);
+        // Hosted Windows runners can be elevated. The controller must still
+        // refuse game launches in that environment.
+        if elevated().unwrap() {
+            assert!(command.unwrap_err().to_string().contains("standard user"));
+        } else {
+            let command = command.unwrap();
+            assert_eq!(command.get_program(), path);
+            assert_eq!(command.get_args().count(), 0);
+            assert_eq!(command.get_envs().count(), 0);
+        }
         assert_eq!(fs::read_dir(game).unwrap().count(), 1);
     }
 

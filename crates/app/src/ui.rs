@@ -228,7 +228,7 @@ impl Desktop {
         clipped(
             &p,
             rect(86., 109., bounds.width() - 102., 19.),
-            &model.detail(active),
+            &model.active_detail(),
             body(12.5),
             c.secondary,
         );
@@ -425,7 +425,7 @@ impl Desktop {
         let p = ui.painter().clone();
         let model = &mut self.model;
         let profile = model.profile();
-        let ceiling = model.active.ceiling();
+        let (_, ceiling) = model.graph_limits();
         let effective = profile.effective(ceiling);
         c.card(&p, rect(24., 154., w - 48., 143.));
         let title = words(&p, pos2(46., 187.), "Frame limit", bold(18.), c.text);
@@ -676,7 +676,9 @@ impl Desktop {
             c.secondary,
         );
         let message = issue.as_deref().unwrap_or_else(|| {
-            if model.frozen {
+            if model.frozen() && model.active.session.is_none() {
+                "Graph frozen  ·  Disconnected. You can still export these frames."
+            } else if model.frozen() {
                 "Graph frozen  ·  The limiter keeps running."
             } else if model.detached() {
                 "Choose Attach to resume this game’s saved limit."

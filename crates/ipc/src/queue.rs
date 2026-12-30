@@ -4,7 +4,7 @@ use std::{
     sync::{
         Arc,
         atomic::{
-            AtomicU32,
+            AtomicU32, AtomicU64,
             Ordering::{Acquire, Relaxed, Release},
         },
     },
@@ -15,7 +15,7 @@ use std::{
 // Atomic fields keep the whole implementation in safe Rust.
 #[derive(Default)]
 struct Slot {
-    request: AtomicU32,
+    generation: AtomicU32,
     duration_us: AtomicU32,
     wait_us: AtomicU32,
 }
@@ -24,7 +24,8 @@ struct Queue {
     slots: Box<[Slot]>,
     head: AtomicU32,
     tail: AtomicU32,
-    dropped: AtomicU32,
+    // High word is the command generation, low word is its overflow count.
+    dropped: AtomicU64,
 }
 
 pub(crate) struct Sender {
@@ -42,7 +43,7 @@ pub(crate) fn channel() -> (Sender, Receiver) {
         slots: (0..CAPACITY).map(|_| Slot::default()).collect(),
         head: AtomicU32::new(0),
         tail: AtomicU32::new(0),
-        dropped: AtomicU32::new(0),
+        dropped: AtomicU64::new(0),
     });
     (
         Sender {
@@ -54,14 +55,24 @@ pub(crate) fn channel() -> (Sender, Receiver) {
 }
 
 impl Sender {
-    pub(crate) fn push(&self, request: u32, interval: Interval) {
+    pub(crate) fn push(&self, generation: u32, interval: Interval) {
         let tail = self.tail.get();
         if tail.wrapping_sub(self.queue.head.load(Acquire)) == CAPACITY as u32 {
-            self.queue.dropped.fetch_add(1, Relaxed);
+            // A delayed reply can leave a full queue across a cap change.
+            // Publish the count and its generation together even if the
+            // receiver takes the previous count at the same time.
+            self.queue.dropped.update(Relaxed, Relaxed, |old| {
+                let count = if (old >> 32) as u32 == generation {
+                    (old as u32).saturating_add(1)
+                } else {
+                    1
+                };
+                (u64::from(generation) << 32) | u64::from(count)
+            });
             return;
         }
         let slot = &self.queue.slots[tail as usize % CAPACITY];
-        slot.request.store(request, Relaxed);
+        slot.generation.store(generation, Relaxed);
         slot.duration_us.store(interval.duration_us, Relaxed);
         slot.wait_us.store(interval.wait_us, Relaxed);
         self.tail.set(tail.wrapping_add(1));
@@ -75,24 +86,29 @@ impl Receiver {
             return None;
         }
         let slot = &self.queue.slots[self.head as usize % CAPACITY];
-        let request = slot.request.load(Relaxed);
+        let generation = slot.generation.load(Relaxed);
         let interval = Interval {
             duration_us: slot.duration_us.load(Relaxed),
             wait_us: slot.wait_us.load(Relaxed),
         };
         self.head = self.head.wrapping_add(1);
         self.queue.head.store(self.head, Release);
-        Some((request, interval))
+        Some((generation, interval))
     }
 
-    pub(crate) fn take_drops(&self) -> u32 {
-        self.queue.dropped.swap(0, Relaxed)
+    pub(crate) fn take_drops(&self, generation: u32) -> u32 {
+        let dropped = self.queue.dropped.swap(0, Relaxed);
+        if (dropped >> 32) as u32 == generation {
+            dropped as u32
+        } else {
+            0
+        }
     }
 
     pub(crate) fn discard(&mut self) {
         self.head = self.queue.tail.load(Acquire);
         self.queue.head.store(self.head, Release);
-        self.take_drops();
+        self.queue.dropped.store(0, Relaxed);
     }
 }
 
@@ -118,8 +134,8 @@ mod tests {
                 },
             );
         }
-        assert_eq!(reader.take_drops(), 3);
-        assert_eq!(reader.take_drops(), 0);
+        assert_eq!(reader.take_drops(60_000), 3);
+        assert_eq!(reader.take_drops(60_000), 0);
         for i in 0..CAPACITY as u32 {
             assert_eq!(
                 reader.pop(),

@@ -152,17 +152,19 @@ impl History {
         }
         self.dropped = self.dropped.saturating_add(u64::from(dropped));
         for &sample in samples {
+            self.duration += u64::from(sample.duration_us);
+            // Expire complete intervals before counting any capacity loss.
+            // Keep the interval that spans the left edge of the graph.
+            while self.samples.front().is_some_and(|oldest| {
+                self.duration - u64::from(oldest.duration_us) >= FrameSnapshot::WINDOW_US
+            }) {
+                self.remove_oldest();
+            }
             if self.samples.len() == CAPACITY {
                 self.remove_oldest();
                 self.dropped = self.dropped.saturating_add(1);
             }
             self.samples.push_back(sample);
-            self.duration += u64::from(sample.duration_us);
-            // Preserve the interval that spans the left edge of the graph.
-            while self.duration - u64::from(self.samples[0].duration_us) >= FrameSnapshot::WINDOW_US
-            {
-                self.remove_oldest();
-            }
         }
     }
 
@@ -358,6 +360,19 @@ mod tests {
         h.add(&[interval(1500)], 3, now + STALE);
         assert_eq!(h.snapshot().samples, [interval(1500)]);
         assert_eq!(h.snapshot().dropped, 3);
+    }
+
+    #[test]
+    fn rolling_ten_seconds_at_1200_fps_does_not_lose_samples() {
+        let mut history = History::default();
+        let now = Instant::now();
+        let trio = [interval(833), interval(833), interval(834)];
+        for _ in 0..4001 {
+            history.add(&trio, 0, now);
+        }
+        assert_eq!(history.duration, FrameSnapshot::WINDOW_US);
+        assert_eq!(history.snapshot().samples.len(), CAPACITY);
+        assert_eq!(history.snapshot().dropped, 0);
     }
 
     #[test]

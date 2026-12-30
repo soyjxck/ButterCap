@@ -21,6 +21,9 @@ use std::{
 };
 use windows_sys::Win32::Foundation::HWND;
 
+mod targets;
+pub use targets::Target;
+
 fn session_mode(source: FrameSource) -> LaunchMode {
     match source {
         FrameSource::VulkanLayer => LaunchMode::Vulkan,
@@ -33,105 +36,15 @@ fn session_mode(source: FrameSource) -> LaunchMode {
     }
 }
 
-#[derive(Clone)]
-pub struct Target {
-    pub path: PathBuf,
-    pub session: Option<Arc<Session>>,
-    pub demo: bool,
-}
-
-impl Target {
-    pub fn title(&self) -> String {
-        if self.demo {
-            "Orbit demo".into()
-        } else {
-            self.path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        }
+// Attaching is a choice for this instance. Only a new profile needs a
+// default for future launches, even if the attachment subsequently fails.
+fn ensure_attach_profile(book: &mut Book, path: &Path, mode: LaunchMode) -> io::Result<bool> {
+    if book.entries().any(|(saved, _)| same_path(path, saved)) {
+        return Ok(false);
     }
-    /// Keep the EXE and its containing directory visible when space is tight.
-    /// Hovering either identity row still shows the complete Windows path.
-    pub fn location(&self) -> String {
-        let full = self.path.to_string_lossy();
-        if full.chars().count() <= 56 {
-            return full.into_owned();
-        }
-        let mut tail = PathBuf::new();
-        for item in self.path.components().rev() {
-            let std::path::Component::Normal(name) = item else {
-                break;
-            };
-            if tail.as_os_str().is_empty() {
-                tail.push(name);
-                continue;
-            }
-            let candidate = Path::new(name).join(&tail);
-            if candidate.to_string_lossy().chars().count() > 43 {
-                break;
-            }
-            tail = candidate;
-        }
-        let drive = self
-            .path
-            .components()
-            .next()
-            .map(|p| p.as_os_str().to_string_lossy())
-            .unwrap_or_default();
-        format!(r"{}\…\{}", drive, tail.display())
-    }
-    pub fn detail(&self, demo_gl: bool) -> String {
-        match (self.demo, self.session.as_deref()) {
-            (true, None) => format!(
-                "{}  ·  144 FPS ceiling",
-                if demo_gl { "OpenGL" } else { "Direct3D 11" }
-            ),
-            (true, Some(s)) => format!("{}  ·  PID {}  ·  144 FPS max", s.source, s.pid),
-            (false, None) => format!("Saved profile  ·  {}", self.location()),
-            (false, Some(s)) if !s.attached() => {
-                format!("Detached  ·  {}  ·  PID {}", s.source, s.pid)
-            }
-            (false, Some(s)) if s.source == FrameSource::VulkanLayer => {
-                format!("Vulkan  ·  ButterCap  ·  PID {}", s.pid)
-            }
-            (false, Some(s))
-                if matches!(s.source, FrameSource::GodotD3D12 | FrameSource::GodotOpenGl) =>
-            {
-                format!("Godot  ·  {}  ·  PID {}", s.source, s.pid)
-            }
-            (false, Some(s)) if s.source.graphics_api().is_some() => {
-                format!("{}  ·  ButterCap DLL  ·  PID {}", s.source, s.pid)
-            }
-            (false, Some(s)) if s.source == FrameSource::DxgiProxy => {
-                format!("DXGI proxy  ·  PID {}", s.pid)
-            }
-            (false, Some(s))
-                if matches!(
-                    s.source,
-                    FrameSource::DxgiInjection
-                        | FrameSource::D3d8Injection
-                        | FrameSource::D3d9Injection
-                        | FrameSource::OpenGlInjection
-                ) =>
-            {
-                format!("{}  ·  PID {}", s.source, s.pid)
-            }
-            (false, Some(s)) if s.source != FrameSource::Sdk => {
-                format!("ReShade  ·  {}  ·  PID {}", s.source, s.pid)
-            }
-            (false, Some(s)) => format!("SDK  ·  PID {}  ·  {}", s.pid, self.location()),
-        }
-    }
-    pub fn id(&self) -> Option<u64> {
-        self.session.as_ref().map(|s| s.id)
-    }
-    pub fn ceiling(&self) -> u32 {
-        self.session
-            .as_ref()
-            .map_or(if self.demo { 144_000 } else { 0 }, |s| s.ceiling)
-    }
+    book.select_game(path)?;
+    book.set_launch_mode(path, mode)?;
+    Ok(true)
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -159,6 +72,13 @@ struct AttachJob {
     started: Instant,
 }
 
+struct FrozenCapture {
+    request: u32,
+    ceiling: u32,
+    source: FrameSource,
+    pid: u32,
+}
+
 pub struct Controller {
     pub folder: PathBuf,
     pub theme: Theme,
@@ -168,7 +88,7 @@ pub struct Controller {
     pub running_games: Vec<Row>,
     pub active: Target,
     pub frames: Arc<FrameSnapshot>,
-    pub frozen: bool,
+    frozen: Option<FrozenCapture>,
     pub receiving: bool,
     pub applied: bool,
     pub edit: String,
@@ -177,6 +97,7 @@ pub struct Controller {
     pub setup: Option<GameImage>,
     launches: Vec<Launch>,
     attach_jobs: Vec<AttachJob>,
+    pending_pid: Option<u32>,
     pub setup_error: Option<String>,
     pub demo: Option<Child>,
     pub stopping: bool,
@@ -222,7 +143,7 @@ impl Controller {
             steam: SteamStatus::new(),
             running_games: Vec::new(),
             frames: Arc::default(),
-            frozen: false,
+            frozen: None,
             receiving: false,
             applied: false,
             focus_edit: false,
@@ -230,6 +151,7 @@ impl Controller {
             setup: None,
             launches: vec![],
             attach_jobs: vec![],
+            pending_pid: None,
             setup_error: None,
             demo: None,
             stopping: false,
@@ -252,9 +174,15 @@ impl Controller {
             // An SDK game can connect before the user creates a profile.
             // Remember its live mode only on the very first edit.
             let path = &self.active.path;
-            let first_live_edit =
-                !self.active.demo && self.active.session.is_some() && !self.has_profile(path);
-            let mode = first_live_edit.then(|| self.mode());
+            let source = self
+                .active
+                .session
+                .as_ref()
+                .map(|s| s.source)
+                .or_else(|| self.frozen.as_ref().map(|capture| capture.source));
+            let mode = source
+                .filter(|_| !self.active.demo && !self.has_profile(path))
+                .map(session_mode);
             if self.book.set(path, next).is_err()
                 || mode.is_some_and(|mode| self.book.set_launch_mode(path, mode).is_err())
             {
@@ -344,20 +272,6 @@ impl Controller {
         self.refresh_targets();
     }
 
-    pub fn detail(&self, target: &Target) -> String {
-        if !target.demo
-            && target.session.is_none()
-            && !self
-                .launches
-                .iter()
-                .any(|g| same_path(&g.path, &target.path))
-            && let Some(game) = self.steam.title_for(&target.path)
-        {
-            return format!("Steam  ·  {}  ·  No connection", game.name);
-        }
-        target.detail(self.orbit_gl())
-    }
-
     pub fn has_profile(&self, path: &Path) -> bool {
         self.book.entries().any(|(saved, _)| same_path(path, saved))
     }
@@ -389,20 +303,20 @@ impl Controller {
         let target = &self.targets[index];
         let session = target.session.as_ref().unwrap();
         if attached {
-            // An independently started game already has an integration. Keep
-            // any existing launch choice and respect a saved Off setting.
-            if !target.demo && !self.has_profile(&target.path) {
-                if self.book.select_game(&target.path).is_err()
-                    || self
-                        .book
-                        .set_launch_mode(&target.path, LaunchMode::Integrated)
-                        .is_err()
-                {
-                    self.close_panel();
-                    self.inform("Couldn’t save this game profile.");
-                    return;
+            if !target.demo {
+                match ensure_attach_profile(
+                    &mut self.book,
+                    &target.path,
+                    session_mode(session.source),
+                ) {
+                    Ok(true) => self.dirty = Some(Instant::now() + Duration::from_millis(400)),
+                    Ok(false) => {}
+                    Err(_) => {
+                        self.close_panel();
+                        self.inform("Couldn’t save this game profile.");
+                        return;
+                    }
                 }
-                self.dirty = Some(Instant::now() + Duration::from_millis(400));
             }
             self.host
                 .set_limit(&target.path, self.book.get(&target.path).request());
@@ -416,7 +330,7 @@ impl Controller {
             session.set_attached(false);
             if self.active.id() == Some(id) {
                 self.frames = Arc::default();
-                self.frozen = false;
+                self.frozen = None;
                 self.read();
             }
         }
@@ -449,16 +363,7 @@ impl Controller {
                 return;
             }
         };
-        if !self.has_profile(image.image()) {
-            if self.book.select_game(image.image()).is_err() {
-                self.inform("Couldn’t create this game profile.");
-                return;
-            }
-        }
-        if self
-            .book
-            .set_launch_mode(image.image(), LaunchMode::DxgiInjection)
-            .is_err()
+        if ensure_attach_profile(&mut self.book, image.image(), LaunchMode::DxgiInjection).is_err()
         {
             self.inform("Couldn’t save this game profile.");
             return;
@@ -466,21 +371,6 @@ impl Controller {
         let profile = self.book.get(image.image());
         self.host.set_limit(image.image(), profile.request());
         self.dirty = Some(Instant::now() + Duration::from_millis(400));
-        if let Some(index) = self
-            .targets
-            .iter()
-            .position(|target| same_path(&target.path, image.image()))
-        {
-            self.select(index);
-        } else {
-            let target = Target {
-                path: image.image().to_owned(),
-                session: None,
-                demo: false,
-            };
-            self.targets.push(target.clone());
-            self.use_target(target);
-        }
         let (sender, result) = mpsc::sync_channel(1);
         let folder = self.folder.clone();
         let path = image.image().to_owned();
@@ -495,28 +385,40 @@ impl Controller {
                 let _ = sender.send(result);
             });
         match spawn {
-            Ok(_) => self.attach_jobs.push(AttachJob {
-                pid,
-                path,
-                result: Some(result),
-                deadline: Instant::now() + Duration::from_secs(10),
-                started: Instant::now(),
-            }),
+            Ok(_) => {
+                self.follow_attachment(&path, pid);
+                self.attach_jobs.push(AttachJob {
+                    pid,
+                    path,
+                    result: Some(result),
+                    deadline: Instant::now() + Duration::from_secs(10),
+                    started: Instant::now(),
+                });
+            }
             Err(error) => self.inform(format!("Couldn’t start game attachment. {error}")),
         }
         self.steam.refresh();
     }
 
-    fn poll_attach_jobs(&mut self) {
+    fn follow_attachment(&mut self, path: &Path, pid: u32) {
+        self.waiting_demo = false;
+        self.pending_pid = Some(pid);
+        self.book.remember(path);
+        // A live copy of this EXE may already have a different graph.
+        self.use_target(Target {
+            path: path.to_owned(),
+            session: None,
+            demo: false,
+        });
+    }
+
+    fn poll_attach_jobs(&mut self, sessions: &[Arc<Session>]) {
         let mut index = 0;
         while index < self.attach_jobs.len() {
             let pid = self.attach_jobs[index].pid;
-            if self
-                .host
-                .sessions()
-                .iter()
-                .any(|session| session.pid == pid)
-            {
+            if sessions.iter().any(|session| {
+                session.pid == pid && same_path(&session.image_path, &self.attach_jobs[index].path)
+            }) {
                 self.attach_jobs.swap_remove(index);
                 self.steam.refresh();
                 continue;
@@ -555,92 +457,12 @@ impl Controller {
         }
     }
 
-    fn refresh_targets(&mut self) {
-        let sessions = self.host.sessions();
-        let mut targets: Vec<_> = sessions
-            .iter()
-            .map(|s| Target {
-                path: s.image_path.clone(),
-                session: Some(s.clone()),
-                demo: same_path(&s.image_path, self.book.demo()),
-            })
-            .collect();
-        if !targets.iter().any(|t| t.demo) {
-            targets.push(Target {
-                path: self.book.demo().to_owned(),
-                session: None,
-                demo: true,
-            });
-        }
-        // Book has already rejected duplicate paths. Only the live entries
-        // and the built-in demo can overlap a saved profile.
-        let candidates = targets.len();
-        for (path, _) in self.book.entries() {
-            if !targets[..candidates]
-                .iter()
-                .any(|t| same_path(path, &t.path))
-            {
-                targets.push(Target {
-                    path: path.to_owned(),
-                    session: None,
-                    demo: false,
-                });
-            }
-        }
-        let new_client =
-            sessions.len() == 1 && !self.targets.iter().any(|t| t.id() == Some(sessions[0].id));
-        let mut choice = targets
-            .iter()
-            .find(|t| t.id() == self.active.id() && same_path(&t.path, &self.active.path))
-            .or_else(|| {
-                targets
-                    .iter()
-                    .find(|t| same_path(&t.path, &self.active.path))
-            });
-        if self.waiting_demo {
-            choice = targets.iter().find(|t| t.demo);
-            self.waiting_demo = choice.is_some_and(|t| t.session.is_none()) && self.demo.is_some();
-        } else if new_client
-            && self.active.demo
-            && self.demo.is_none()
-            && self.active.session.is_none()
-            && self.panel == Panel::Main
-        {
-            choice = targets.first();
-        }
-        let choice = choice.unwrap_or(&targets[0]).clone();
-        self.running_games = self.steam.rows(&targets, |path| {
-            self.launches.iter().any(|game| same_path(&game.path, path))
-        });
-        self.targets = targets;
-        if self.active.id() != choice.id() || !same_path(&choice.path, &self.active.path) {
-            self.use_target(choice);
-        }
-    }
-
-    fn use_target(&mut self, target: Target) {
-        self.active = target;
-        self.reset_edit();
-        self.frames = Arc::default();
-        self.frozen = false;
-        self.read();
-    }
-    pub fn select(&mut self, index: usize) {
-        if let Some(target) = self.targets.get(index).cloned() {
-            self.waiting_demo = false;
-            if self.book.remember(&target.path) {
-                self.dirty = Some(Instant::now() + Duration::from_millis(400));
-            }
-            self.use_target(target);
-        }
-    }
-
     fn read(&mut self) {
         if let Some(session) = &self.active.session {
             let current = session.read(self.profile().request());
             self.applied = current.applied;
             self.receiving = current.receiving;
-            if !self.frozen {
+            if !self.frozen() {
                 self.frames = current.frames;
             }
         } else {
@@ -650,19 +472,35 @@ impl Controller {
     }
     pub fn clear(&mut self) {
         self.frames = Arc::default();
-        self.frozen = false;
+        self.frozen = None;
         if let Some(session) = &self.active.session {
             session.clear();
         }
         self.read();
     }
-    pub fn freeze(&mut self) {
-        if self.frames.samples.is_empty() {
-            return;
+    pub fn frozen(&self) -> bool {
+        self.frozen.is_some()
+    }
+    pub fn graph_limits(&self) -> (u32, u32) {
+        match &self.frozen {
+            Some(capture) => (capture.request, capture.ceiling),
+            None => (self.profile().request(), self.active.ceiling()),
         }
-        self.frozen = !self.frozen;
-        if !self.frozen {
+    }
+    pub fn freeze(&mut self) {
+        if self.frozen.take().is_some() {
+            self.frames = Arc::default();
+            self.refresh_targets();
             self.read();
+        } else if !self.frames.samples.is_empty()
+            && let Some(session) = &self.active.session
+        {
+            self.frozen = Some(FrozenCapture {
+                request: self.profile().request(),
+                ceiling: session.ceiling,
+                source: session.source,
+                pid: session.pid,
+            });
         }
     }
     pub fn tick(&mut self, editing: bool, minimized: bool) -> Duration {
@@ -672,7 +510,6 @@ impl Controller {
             self.save();
         }
         if now >= self.next_refresh {
-            self.poll_attach_jobs();
             self.track_launches();
             if let Some(demo) = self.demo.as_mut() {
                 match demo.try_wait() {
@@ -737,6 +574,7 @@ impl Controller {
             match launch.spawn() {
                 Ok(child) => {
                     self.demo = Some(child);
+                    self.pending_pid = None;
                     self.waiting_demo = true;
                     self.refresh_targets();
                 }
@@ -744,6 +582,11 @@ impl Controller {
             }
         }
         self.next_refresh = Instant::now();
+    }
+
+    pub fn write_csv(&self, writer: impl Write) -> io::Result<()> {
+        let (request, ceiling) = self.graph_limits();
+        self.frames.write_csv(writer, request, ceiling)
     }
 
     pub fn export(&mut self, owner: HWND) {
@@ -755,8 +598,7 @@ impl Controller {
                 return Ok(false);
             };
             let mut writer = BufWriter::new(File::create(file)?);
-            self.frames
-                .write_csv(&mut writer, self.profile().request(), self.active.ceiling())?;
+            self.write_csv(&mut writer)?;
             writer.flush()?;
             Ok(true)
         });
@@ -871,6 +713,9 @@ impl Controller {
     }
 
     pub fn mode(&self) -> LaunchMode {
+        if self.pending_pid.is_some() {
+            return LaunchMode::DxgiInjection;
+        }
         if let Some(session) = self.active.session.as_ref() {
             return session_mode(session.source);
         }
@@ -1055,3 +900,6 @@ impl Drop for Controller {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

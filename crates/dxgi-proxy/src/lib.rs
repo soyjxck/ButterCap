@@ -12,19 +12,18 @@
 #![allow(non_snake_case)]
 
 use buttercap_ipc::FrameSource;
-use buttercap_limiter::Limiter;
 use minhook::MinHook;
+use pacing::{Frame, on_present};
 use std::{
-    cell::Cell,
     ffi::{CStr, OsString, c_void},
     os::windows::ffi::OsStringExt,
     path::Path,
     ptr::{null, null_mut},
     sync::{
-        Mutex, OnceLock,
+        OnceLock,
         atomic::{AtomicBool, AtomicPtr, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HINSTANCE, HMODULE, HWND},
@@ -42,7 +41,6 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP},
 };
 
-const DXGI_PRESENT_TEST: u32 = 0x1;
 const D3D_DRIVER_TYPE_HARDWARE: i32 = 1;
 const D3D_DRIVER_TYPE_WARP: i32 = 5;
 const D3D11_SDK_VERSION: u32 = 7;
@@ -65,7 +63,6 @@ const VTABLE_D3D9_GET_SWAP_CHAIN: usize = 14;
 const VTABLE_D3D9_SWAP_CHAIN_PRESENT: usize = 3;
 const VTABLE_D3D9EX_CREATE_DEVICE: usize = 20;
 const VTABLE_D3D9EX_PRESENT: usize = 121;
-const D3DPRESENT_DONOTWAIT: u32 = 0x1;
 const WGL_LAYER_SWAP_MAIN_PLANE: u32 = 0x0000_0001;
 
 type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> i32;
@@ -85,7 +82,8 @@ type Present9Fn = unsafe extern "system" fn(
     HWND,
     *const c_void,
 ) -> i32;
-type Present9ExFn = unsafe extern "system" fn(
+// IDirect3DSwapChain9::Present and IDirect3DDevice9Ex::PresentEx both take dwFlags.
+type Present9FlagsFn = unsafe extern "system" fn(
     *mut c_void,
     *const c_void,
     *const c_void,
@@ -118,14 +116,6 @@ static SYSTEM_DXGI: OnceLock<usize> = OnceLock::new();
 static SYSTEM_D3D8: OnceLock<usize> = OnceLock::new();
 static SYSTEM_D3D9: OnceLock<usize> = OnceLock::new();
 static DXGI_SOURCE: OnceLock<FrameSource> = OnceLock::new();
-static LIMITER: OnceLock<Mutex<Option<Limiter>>> = OnceLock::new();
-
-thread_local! {
-    // DXGI can implement Present in terms of Present1. Only pace the outer
-    // call, otherwise a single frame would be delayed twice.
-    static DEPTH: Cell<u32> = const { Cell::new(0) };
-    static LAST_D3D8_PACE: Cell<Option<Instant>> = const { Cell::new(None) };
-}
 
 #[cfg(feature = "runtime-diagnostics")]
 fn diagnostic(args: std::fmt::Arguments<'_>) {
@@ -148,6 +138,8 @@ macro_rules! hook_trace {
         diagnostic(format_args!($($arg)*));
     };
 }
+
+mod pacing;
 
 fn trace_first_api_frame(source: FrameSource) {
     #[cfg(feature = "runtime-diagnostics")]
@@ -400,51 +392,6 @@ forward!(DXGIDisableVBlankVirtualization() => "DXGIDisableVBlankVirtualization")
 forward!(DXGIGetDebugInterface1(flags: u32, riid: *const c_void, output: *mut *mut c_void) => "DXGIGetDebugInterface1");
 forward!(DXGIReportAdapterConfiguration(configuration: *mut c_void) => "DXGIReportAdapterConfiguration");
 
-fn wait_for(source: FrameSource) {
-    let lock = LIMITER.get_or_init(|| {
-        let limiter = match Limiter::for_addon(source) {
-            Ok(limiter) => {
-                hook_trace!("Limiter initialized for {source}");
-                Some(limiter)
-            }
-            Err(_error) => {
-                hook_trace!("Limiter initialization failed for {source}: {_error}");
-                None
-            }
-        };
-        Mutex::new(limiter)
-    });
-    if let Ok(mut limiter) = lock.try_lock()
-        && let Some(limiter) = limiter.as_mut()
-    {
-        limiter.wait();
-    }
-}
-
-fn on_present(source: FrameSource, flags: u32, original: impl FnOnce() -> i32) -> i32 {
-    DEPTH.with(|depth| {
-        let outer = depth.get() == 0;
-        depth.set(depth.get().saturating_add(1));
-        if outer && HOOKS_READY.load(Ordering::Acquire) && flags & DXGI_PRESENT_TEST == 0 {
-            // A second render thread is allowed to call through instead of
-            // queueing behind the first; this keeps the proxy fail-open.
-            wait_for(source);
-        }
-        let result = original();
-        depth.set(depth.get().saturating_sub(1));
-        result
-    })
-}
-
-fn on_present_without_pacing(original: impl FnOnce() -> i32) -> i32 {
-    DEPTH.with(|depth| {
-        depth.set(depth.get().saturating_add(1));
-        let result = original();
-        depth.set(depth.get().saturating_sub(1));
-        result
-    })
-}
-
 unsafe extern "system" fn present_detour(this: *mut c_void, sync: u32, flags: u32) -> i32 {
     let original = PRESENT.load(Ordering::Acquire);
     if original.is_null() {
@@ -453,11 +400,9 @@ unsafe extern "system" fn present_detour(this: *mut c_void, sync: u32, flags: u3
     // SAFETY: MinHook provided a trampoline with this exact IDXGISwapChain
     // method signature before enabling the detour.
     let original: PresentFn = unsafe { std::mem::transmute(original) };
-    on_present(
-        *DXGI_SOURCE.get().unwrap_or(&FrameSource::DxgiInjection),
-        flags,
-        || unsafe { original(this, sync, flags) },
-    )
+    on_present(Frame::Dxgi(flags), || unsafe {
+        original(this, sync, flags)
+    })
 }
 
 unsafe extern "system" fn present1_detour(
@@ -473,11 +418,9 @@ unsafe extern "system" fn present1_detour(
     // SAFETY: MinHook provided a trampoline with this exact IDXGISwapChain1
     // method signature before enabling the detour.
     let original: Present1Fn = unsafe { std::mem::transmute(original) };
-    on_present(
-        *DXGI_SOURCE.get().unwrap_or(&FrameSource::DxgiInjection),
-        flags,
-        || unsafe { original(this, sync, flags, parameters) },
-    )
+    on_present(Frame::Dxgi(flags), || unsafe {
+        original(this, sync, flags, parameters)
+    })
 }
 
 unsafe extern "system" fn present9_detour(
@@ -493,7 +436,7 @@ unsafe extern "system" fn present9_detour(
         return -1;
     }
     let original: Present9Fn = unsafe { std::mem::transmute(original) };
-    on_present(FrameSource::D3d9Injection, 0, || unsafe {
+    on_present(Frame::D3d9(0), || unsafe {
         original(this, source, destination, window, dirty)
     })
 }
@@ -504,15 +447,16 @@ unsafe extern "system" fn present9_chain_detour(
     destination: *const c_void,
     window: HWND,
     dirty: *const c_void,
+    flags: u32,
 ) -> i32 {
     trace_first_api_frame(FrameSource::D3d9Injection);
     let original = PRESENT9_CHAIN.load(Ordering::Acquire);
     if original.is_null() {
         return -1;
     }
-    let original: Present9Fn = unsafe { std::mem::transmute(original) };
-    on_present(FrameSource::D3d9Injection, 0, || unsafe {
-        original(this, source, destination, window, dirty)
+    let original: Present9FlagsFn = unsafe { std::mem::transmute(original) };
+    on_present(Frame::D3d9(flags), || unsafe {
+        original(this, source, destination, window, dirty, flags)
     })
 }
 
@@ -529,7 +473,7 @@ unsafe extern "system" fn present9_ex_base_detour(
         return -1;
     }
     let original: Present9Fn = unsafe { std::mem::transmute(original) };
-    on_present(FrameSource::D3d9Injection, 0, || unsafe {
+    on_present(Frame::D3d9(0), || unsafe {
         original(this, source, destination, window, dirty)
     })
 }
@@ -540,15 +484,16 @@ unsafe extern "system" fn present9_ex_chain_detour(
     destination: *const c_void,
     window: HWND,
     dirty: *const c_void,
+    flags: u32,
 ) -> i32 {
     trace_first_api_frame(FrameSource::D3d9Injection);
     let original = PRESENT9_EX_CHAIN.load(Ordering::Acquire);
     if original.is_null() {
         return -1;
     }
-    let original: Present9Fn = unsafe { std::mem::transmute(original) };
-    on_present(FrameSource::D3d9Injection, 0, || unsafe {
-        original(this, source, destination, window, dirty)
+    let original: Present9FlagsFn = unsafe { std::mem::transmute(original) };
+    on_present(Frame::D3d9(flags), || unsafe {
+        original(this, source, destination, window, dirty, flags)
     })
 }
 
@@ -565,13 +510,8 @@ unsafe extern "system" fn present9_ex_detour(
     if original.is_null() {
         return -1;
     }
-    let original: Present9ExFn = unsafe { std::mem::transmute(original) };
-    if flags & D3DPRESENT_DONOTWAIT != 0 {
-        return on_present_without_pacing(|| unsafe {
-            original(this, source, destination, window, dirty, flags)
-        });
-    }
-    on_present(FrameSource::D3d9Injection, 0, || unsafe {
+    let original: Present9FlagsFn = unsafe { std::mem::transmute(original) };
+    on_present(Frame::D3d9(flags), || unsafe {
         original(this, source, destination, window, dirty, flags)
     })
 }
@@ -598,7 +538,7 @@ unsafe extern "system" fn swap_buffers_detour(dc: *mut c_void) -> i32 {
     if !is_current_gl_dc(dc) {
         return unsafe { original(dc) };
     }
-    on_present(FrameSource::OpenGlInjection, 0, || unsafe { original(dc) })
+    on_present(Frame::OpenGl, || unsafe { original(dc) })
 }
 
 unsafe extern "system" fn swap_layer_buffers_detour(dc: *mut c_void, planes: u32) -> i32 {
@@ -611,9 +551,7 @@ unsafe extern "system" fn swap_layer_buffers_detour(dc: *mut c_void, planes: u32
     if planes & WGL_LAYER_SWAP_MAIN_PLANE == 0 || !is_current_gl_dc(dc) {
         return unsafe { original(dc, planes) };
     }
-    on_present(FrameSource::OpenGlInjection, 0, || unsafe {
-        original(dc, planes)
-    })
+    on_present(Frame::OpenGl, || unsafe { original(dc, planes) })
 }
 
 unsafe extern "system" fn present8_detour(
@@ -628,24 +566,8 @@ unsafe extern "system" fn present8_detour(
         return -1;
     }
     let original: Present8Fn = unsafe { std::mem::transmute(original) };
-    DEPTH.with(|depth| {
-        let outer = depth.get() == 0;
-        depth.set(depth.get().saturating_add(1));
-        if outer && HOOKS_READY.load(Ordering::Acquire) {
-            LAST_D3D8_PACE.with(|last| {
-                let now = Instant::now();
-                if last
-                    .get()
-                    .is_none_or(|previous| now.duration_since(previous) >= Duration::from_millis(1))
-                {
-                    last.set(Some(now));
-                    wait_for(FrameSource::D3d8Injection);
-                }
-            });
-        }
-        let result = unsafe { original(this, source, destination, window, dirty) };
-        depth.set(depth.get().saturating_sub(1));
-        result
+    on_present(Frame::D3d8Present, || unsafe {
+        original(this, source, destination, window, dirty)
     })
 }
 
@@ -655,19 +577,7 @@ unsafe extern "system" fn end_scene8_detour(this: *mut c_void) -> i32 {
         return -1;
     }
     let original: EndScene8Fn = unsafe { std::mem::transmute(original) };
-    if HOOKS_READY.load(Ordering::Acquire) {
-        LAST_D3D8_PACE.with(|last| {
-            let now = Instant::now();
-            if last
-                .get()
-                .is_none_or(|previous| now.duration_since(previous) >= Duration::from_millis(1))
-            {
-                last.set(Some(now));
-                wait_for(FrameSource::D3d8Injection);
-            }
-        });
-    }
-    unsafe { original(this) }
+    on_present(Frame::D3d8EndScene, || unsafe { original(this) })
 }
 
 unsafe fn module_offset(address: *const c_void, module: HMODULE) -> Option<u32> {
@@ -1246,4 +1156,39 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
         }
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "system" fn echo_flags(
+        _: *mut c_void,
+        _: *const c_void,
+        _: *const c_void,
+        _: HWND,
+        _: *const c_void,
+        flags: u32,
+    ) -> i32 {
+        flags as i32
+    }
+
+    #[test]
+    fn d3d9_swap_chains_forward_the_full_flags_argument_and_result() {
+        let calls: [(Present9FlagsFn, &AtomicPtr<c_void>); 3] = [
+            (present9_chain_detour, &PRESENT9_CHAIN),
+            (present9_ex_chain_detour, &PRESENT9_EX_CHAIN),
+            (present9_ex_detour, &PRESENT9_EX),
+        ];
+        for (call, slot) in calls {
+            let original: Present9FlagsFn = echo_flags;
+            slot.store(original as *mut c_void, Ordering::Release);
+            for flags in [0, 1, 2, 0x8123_4567] {
+                // SAFETY: The test only calls echo_flags, which ignores all pointers.
+                let status = unsafe { call(null_mut(), null(), null(), null_mut(), null(), flags) };
+                assert_eq!(status, flags as i32);
+            }
+            slot.store(null_mut(), Ordering::Release);
+        }
+    }
 }

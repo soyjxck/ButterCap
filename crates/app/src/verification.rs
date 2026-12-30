@@ -220,9 +220,9 @@ impl Run {
                         &model.folder.join("OrbitWindow.png"),
                     );
                     model.freeze();
-                    assert!(model.frozen);
+                    assert!(model.frozen());
                     let mut csv = fs::File::create(model.folder.join("Orbit.csv")).unwrap();
-                    model.frames.write_csv(&mut csv, 117_000, 144_000).unwrap();
+                    model.write_csv(&mut csv).unwrap();
                     ctx.send_viewport_cmd(Window::InnerSize(vec2(684., 598.)));
                     Stage::Frozen
                 }
@@ -306,7 +306,7 @@ impl Run {
                     && n > 0
                     && self.since.elapsed().as_secs_f32() > 10.8
             }
-            Stage::Frozen => model.frozen && ctx.content_rect().width() < 700.,
+            Stage::Frozen => model.frozen() && ctx.content_rect().width() < 700.,
             Stage::Fractional | Stage::Released => model.receiving && model.applied && n > 49,
             Stage::SwitchRenderer => {
                 if model.demo.is_none() && model.active.session.is_none() {

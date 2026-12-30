@@ -92,10 +92,11 @@ The same injected DLL also probes Direct3D 8. It creates a small throwaway
 `IDirect3DDevice8`, reads the device's `Present` and `EndScene` entries and
 hooks those returned code addresses directly. This is intentional: legacy D3D8
 implementations may dispatch through a runtime or driver module rather than
-the system `d3d8.dll` image. The hook paces the outer D3D8 presentation call,
-deduplicates a nearby `EndScene`/`Present` pair and reports as the separate
-`D3d8Injection` source. It never copies a DLL beside the game or edits a
-driver setting.
+the system `d3d8.dll` image. The limiter prefers the outer device `Present`.
+It falls back to `EndScene` before the first presentation or after a second
+without one. The first `Present` following a paced scene reuses that wait,
+even if the wait lasted several milliseconds. Both callbacks report as
+`D3d8Injection`.
 
 The same runtime-only branch probes a temporary Direct3D 9 device and its
 default swap chain, then detours the returned `Present` methods. A separate
@@ -147,7 +148,7 @@ All wire fields are little-endian 32-bit integers. Reports begin with five field
 
 `FPG2` carries the graphics API in the upper eight bits and the local ceiling in the lower 24 bits. API values 9–12 denote the Direct3D versions and 13 denotes OpenGL. `FPA2` uses 9–14 for legacy add-ons including Vulkan, 15 for the standalone Vulkan layer, 24 for the Godot Direct3D 12 callback, 25 for the Godot OpenGL callback, 26 for the managed DXGI proxy, 27 for runtime DXGI injection, 28 for runtime Direct3D 8, 29 for runtime Direct3D 9 and 30 for runtime OpenGL. The controller rejects unknown source identifiers and invalid ceilings.
 
-The reply is `FPP2` followed by the requested rate. The worker omits samples from superseded requests. The controller starts a fresh history when the acknowledged request changes. The SDK wire layout and version 1 JSON profile format are preserved.
+The reply is `FPP2` followed by the requested rate. Each connection or rate change gets a new local generation. The worker omits samples and overflow counts from earlier generations. The controller starts a fresh history when the acknowledged request changes. The SDK wire layout and version 1 JSON profile format are preserved.
 
 ## Dashboard and storage
 

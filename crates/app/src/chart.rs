@@ -40,7 +40,7 @@ fn dashed(p: &Painter, from: Pos2, end: f32, weight: f32, color: Color) {
 
 fn status(model: &Controller) -> (&'static str, Color) {
     let c = model.theme.palette();
-    if model.frozen {
+    if model.frozen() {
         ("Frozen", c.secondary)
     } else if model.detached() {
         ("Detached", c.secondary)
@@ -86,8 +86,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         status,
         color,
     );
-    let request = model.profile().request();
-    let ceiling = model.active.ceiling();
+    let (request, ceiling) = model.graph_limits();
     let budget = match (request, ceiling) {
         (a, 0) | (0, a) => period_ms(a),
         (a, b) => period_ms(a.min(b)),
@@ -107,7 +106,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         );
     }
     let ready = !model.frames.samples.is_empty();
-    let (pause, sym) = if model.frozen {
+    let (pause, sym) = if model.frozen() {
         ("Resume graph", Glyph::Play)
     } else {
         ("Freeze graph", Glyph::Pause)

@@ -34,6 +34,8 @@ Choose **Attach** in the title bar or press **Ctrl+R**. ButterCap lists connecte
 | **Detach** | Release this session's cap and clear its graph. The game stays open. Choose **Attach** again to resume the saved limit. |
 | **No connection** | Steam or ButterCap reported the launch. Use **Choose EXE** to add the rendering executable or **Profile** to edit a saved limit. This run has no live control through that profile. |
 
+**Attach** keeps an existing profile’s launch method. If two copies of the same game are running, the graph follows the PID you chose when it connects, unless you have since selected another application.
+
 ButterCap sends an enabled cap as soon as a game connects with the matching executable path, even when another graph is selected. Attaching checks the selected PID's executable path and architecture before loading the hook. A successful hook still needs the game to present through Direct3D 8–12 or desktop OpenGL. **Detach** lasts for one connection. A fresh connection uses the saved profile again. Switch the profile **Off** to keep the limit off for future connections and release it for all attached copies.
 
 Steam detection reads the current user's local Steam status and library metadata every few seconds. It can include Steam tools or stale entries. Unavailable library information can leave a numeric Steam app ID in the list. The folder helps identify the title and open the file picker. Only the full EXE path selects a limit.
@@ -131,7 +133,9 @@ The graph covers the last ten seconds of **CPU-side frame intervals**. The nativ
 | Longest | Largest single interval in the window |
 | Average wait | Time per interval spent waiting inside ButterCap, included in the frame time |
 
-Hover over the trace for an individual interval and wait. **Freeze** holds the visible samples while pacing and data collection continue. **Resume** returns to the current window. **Clear history** starts a new view. **Export CSV** saves the currently displayed samples in chronological order, including the requested limit, app ceiling and any dropped intervals. Zero in a rate column means that particular limit was off.
+Hover over the trace for an individual interval and wait. **Freeze** holds the visible samples while pacing and data collection continue. If the game exits, the frozen capture stays available for export. **Resume** returns to the current window. **Clear history** starts a new view. Switching applications also ends the freeze.
+
+**Export CSV** saves the currently displayed samples in chronological order, including the requested limit, app ceiling and any dropped intervals. Frozen captures retain the limits in effect when you froze the graph. Zero in a rate column means that particular limit was off.
 
 Changing the limit starts a fresh graph. **Applying** means the client has not acknowledged the new request yet. **Waiting** means no recent complete interval, for example while paused, minimized or loading. **Starting** indicates an outstanding launch. **Launch only** indicates a game startup option. **Idle** means the selected app has no active connection.
 

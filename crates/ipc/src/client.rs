@@ -70,8 +70,19 @@ impl Client {
     /// Single-producer render path. Queue saturation only loses measurements.
     #[inline]
     pub fn report(&self, request: u32, duration_us: u32, wait_us: u32) {
+        if let Some((rate, generation)) = self.command()
+            && rate == request
+        {
+            self.report_generation(generation, duration_us, wait_us);
+        }
+    }
+
+    /// Tag a completed interval with the generation observed by the render loop.
+    /// A reconnect can supersede this interval even at the same requested rate.
+    #[inline]
+    pub fn report_generation(&self, generation: u32, duration_us: u32, wait_us: u32) {
         self.writer.push(
-            request,
+            generation,
             Interval {
                 duration_us,
                 wait_us,
@@ -126,7 +137,7 @@ impl Worker {
                 &mut self.reader,
                 self.source,
                 self.ceiling,
-                acknowledged,
+                (acknowledged, *generation),
             );
             let deadline = Instant::now() + Duration::from_secs(1);
             pipe.write(&packet[..n], deadline)?;

@@ -96,8 +96,8 @@ impl Limiter {
             && self.client.command() == command
         {
             let hz = self.timer.frequency();
-            self.client.report(
-                current.0,
+            self.client.report_generation(
+                current.1,
                 microseconds(released - last, hz),
                 microseconds(released - start, hz),
             );

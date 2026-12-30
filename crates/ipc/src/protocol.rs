@@ -53,7 +53,7 @@ pub(crate) fn prepare(
     samples: &mut Receiver,
     source: FrameSource,
     ceiling: u32,
-    acknowledged: u32,
+    (acknowledged, generation): (u32, u32),
 ) -> usize {
     let (tag, field) = if let Some(api) = source.graphics_api() {
         // The maximum ceiling fits in 20 bits. The top byte carries the API.
@@ -70,17 +70,17 @@ pub(crate) fn prepare(
     // Limit the number of pops too, even if a producer is concurrently
     // filling the queue with intervals from a superseded command.
     for _ in 0..CAPACITY {
-        let Some((request, sample)) = samples.pop() else {
+        let Some((sample_generation, sample)) = samples.pop() else {
             break;
         };
-        if request == acknowledged {
+        if sample_generation == generation {
             write(buffer, end, sample.duration_us);
             write(buffer, end + 4, sample.wait_us);
             end += SAMPLE;
         }
     }
     write(buffer, 12, ((end - HEADER) / SAMPLE) as u32);
-    write(buffer, 16, samples.take_drops());
+    write(buffer, 16, samples.take_drops(generation));
     end
 }
 
@@ -161,22 +161,48 @@ mod tests {
     use crate::queue;
 
     #[test]
+    fn only_report_overflows_for_the_acknowledged_command() {
+        let frame = Interval {
+            duration_us: 500,
+            wait_us: 0,
+        };
+        for (command, new_drops, expected) in [
+            ((0, 1), 0, (CAPACITY, 1)),
+            ((60_000, 2), 0, (0, 0)),
+            ((60_000, 2), 2, (0, 2)),
+            ((0, 3), 0, (0, 0)), // Same rate after reconnect.
+        ] {
+            let (tx, mut rx) = queue::channel();
+            for _ in 0..=CAPACITY {
+                tx.push(1, frame);
+            }
+            for _ in 0..new_drops {
+                tx.push(command.1, frame);
+            }
+            let mut packet = [0; BUFFER];
+            prepare(&mut packet, &mut rx, FrameSource::Sdk, 0, command);
+            let report = Report::decode(packet[..HEADER].try_into().unwrap(), command.0).unwrap();
+            assert_eq!((report.count, report.dropped), expected);
+        }
+    }
+
+    #[test]
     fn exact_bytes_for_legacy_v2_clients() {
         let (tx, mut rx) = queue::channel();
         let mut packet = [0; BUFFER];
         tx.push(
-            60_000,
+            1,
             Interval {
                 duration_us: 16_667,
                 wait_us: 5000,
             },
         );
-        let n = prepare(&mut packet, &mut rx, FrameSource::Sdk, 144_000, 60_000);
+        let n = prepare(&mut packet, &mut rx, FrameSource::Sdk, 144_000, (60_000, 1));
         assert_eq!(
             &packet[..n],
             b"FPP2\x80\x32\x02\0\x60\xea\0\0\x01\0\0\0\0\0\0\0\x1b\x41\0\0\x88\x13\0\0"
         );
-        let n = prepare(&mut packet, &mut rx, FrameSource::Vulkan, 0, 0);
+        let n = prepare(&mut packet, &mut rx, FrameSource::Vulkan, 0, (0, 2));
         assert_eq!(&packet[..n], b"FPA2\x0e\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
     }
 
@@ -210,8 +236,8 @@ mod tests {
                 wait_us: 13_500,
             };
             tx.push(0, frame);
-            tx.push(60_000, frame);
-            let size = prepare(&mut packet, &mut rx, source, ceiling, 60_000);
+            tx.push(1, frame);
+            let size = prepare(&mut packet, &mut rx, source, ceiling, (60_000, 1));
             assert_eq!(size, 28);
             assert_eq!(&packet[..4], if ceiling == 0 { b"FPA2" } else { b"FPP2" });
             let report = Report::decode(packet[..HEADER].try_into().unwrap(), 60_000).unwrap();
@@ -240,7 +266,7 @@ mod tests {
         for api in 9..=13 {
             let source = FrameSource::graphics_dll(api).unwrap();
             for ceiling in [0, 10_000, 144_000, 1_000_000] {
-                prepare(&mut packet, &mut rx, source, ceiling, 0);
+                prepare(&mut packet, &mut rx, source, ceiling, (0, 1));
                 assert_eq!(&packet[..4], b"FPG2");
                 assert_eq!(packet[7], api as u8);
                 let report = Report::decode(packet[..HEADER].try_into().unwrap(), 0).unwrap();

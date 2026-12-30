@@ -4,6 +4,14 @@ use super::{FrameSource, Limiter};
 use buttercap_present::{Frames, Handle};
 use std::ptr;
 
+/// Both the cooperative DLL and the proxy must pass DXGI probes and
+/// nonblocking retries through without advancing the limiter.
+pub const fn dxgi_may_wait(flags: u32) -> bool {
+    const DXGI_PRESENT_TEST: u32 = 0x1;
+    const DXGI_PRESENT_DO_NOT_WAIT: u32 = 0x8;
+    flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_DO_NOT_WAIT) == 0
+}
+
 struct Context {
     limiter: Limiter,
     last: u32,
