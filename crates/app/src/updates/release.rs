@@ -23,7 +23,7 @@ const PUBLIC_KEY: [u8; 72] = [
 // Pin the repository ID as well as the asset's owner/name. A project rename
 // requires a deliberate update to the expected release path.
 const LATEST: &str = "https://api.github.com/repositories/1518717191/releases/latest";
-const DOWNLOADS: &str = "https://github.com/soyjxck/ButterCap/releases/download";
+const DOWNLOADS: &str = "https://github.com/soyjxck/buttercap/releases/download";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Deserialize)]

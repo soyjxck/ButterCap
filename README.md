@@ -6,13 +6,13 @@
 
 **Set an FPS cap for each game and see how evenly the frames arrive.**
 
-[![Latest release](https://img.shields.io/github/v/release/soyjxck/ButterCap?label=release&color=e7b848&labelColor=302108)](https://github.com/soyjxck/ButterCap/releases/latest)
-[![Total downloads](https://img.shields.io/github/downloads/soyjxck/ButterCap/total?label=downloads&color=e7b848&labelColor=302108)](https://github.com/soyjxck/ButterCap/releases)
-[![Windows x64](https://img.shields.io/badge/Windows-x64-e7b848?labelColor=302108)](https://github.com/soyjxck/ButterCap/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/soyjxck/buttercap?label=release&color=e7b848&labelColor=302108)](https://github.com/soyjxck/buttercap/releases/latest)
+[![Total downloads](https://img.shields.io/github/downloads/soyjxck/buttercap/total?label=downloads&color=e7b848&labelColor=302108)](https://github.com/soyjxck/buttercap/releases)
+[![Windows x64](https://img.shields.io/badge/Windows-x64-e7b848?labelColor=302108)](https://github.com/soyjxck/buttercap/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-e7b848?labelColor=302108)](Cargo.toml)
-[![MIT license](https://img.shields.io/github/license/soyjxck/ButterCap?color=e7b848&labelColor=302108)](LICENSE)
+[![MIT license](https://img.shields.io/github/license/soyjxck/buttercap?color=e7b848&labelColor=302108)](LICENSE)
 
-[**Download for Windows x64**](https://github.com/soyjxck/ButterCap/releases/latest) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/ButterCap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
+[**Download for Windows x64**](https://github.com/soyjxck/buttercap/releases/latest) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/buttercap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
 
 <img src="docs/ButterCap.png" width="760" alt="ButterCap in Butter Yellow, showing the Orbit demo with a 117 FPS cap and an 8.55 ms frame-time target">
 
@@ -28,7 +28,7 @@ Choose **Theme** to change the appearance of the dashboard, dialogs, file browse
 
 ## Try it with Orbit
 
-1. Download the ZIP ending in `-win-x64.zip` from the [latest release](https://github.com/soyjxck/ButterCap/releases/latest). Extract the whole folder somewhere writable and open **ButterCap.exe**.
+1. Download the ZIP ending in `-win-x64.zip` from the [latest release](https://github.com/soyjxck/buttercap/releases/latest). Extract the whole folder somewhere writable and open **ButterCap.exe**.
 2. Open **Game profiles**, select **Orbit demo** and click **Start demo**. The arrow beside the button lets you choose Direct3D 11 or OpenGL.
 3. Select **60 FPS** and look for a line near **16.67 ms**. Switch to **117 FPS**, a preset for 120 Hz displays, and the target moves to **8.55 ms**.
 4. Hover over the graph to inspect a frame. **Freeze** holds the view while the demo keeps running. Press <kbd>Ctrl</kbd> + <kbd>S</kbd> to save the visible samples as CSV.

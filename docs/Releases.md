@@ -11,7 +11,7 @@ The private key is the non-exportable Windows CNG key `ButterCap.Release.v1` in 
 
 ```powershell
 New-Item -ItemType Directory -Force artifacts/release-review | Out-Null
-gh release download v0.6.0 --repo soyjxck/ButterCap --pattern 'ButterCap-0.6.0-win-x64.zip' --dir artifacts/release-review
+gh release download v0.6.0 --repo soyjxck/buttercap --pattern 'ButterCap-0.6.0-win-x64.zip' --dir artifacts/release-review
 Get-FileHash -Algorithm SHA256 artifacts/release-review/ButterCap-0.6.0-win-x64.zip
 ```
 
@@ -20,9 +20,9 @@ Get-FileHash -Algorithm SHA256 artifacts/release-review/ButterCap-0.6.0-win-x64.
 ```powershell
 $reviewedSha256 = 'paste-the-reviewed-64-character-hash'
 .\tools\sign-update.ps1 -Package artifacts/release-review/ButterCap-0.6.0-win-x64.zip -ExpectedSha256 $reviewedSha256
-gh release upload v0.6.0 artifacts/release-review/ButterCap-0.6.0-win-x64.zip.sig --repo soyjxck/ButterCap
+gh release upload v0.6.0 artifacts/release-review/ButterCap-0.6.0-win-x64.zip.sig --repo soyjxck/buttercap
 ```
 
 4. Confirm the ZIP and its signature are both present on the same draft release, then publish the draft. The updater only accepts stable published releases. Never publish a release as an update before uploading the signature.
 
-The existing v0.5.0 release predates project signing and the updater. Users of that version need to install a trusted newer package manually once. Future releases with different Windows package layouts also need a manual upgrade until the updater understands those layouts.
+Include [manual upgrade instructions](Usage.md#updates) for users of v0.5.0 and v0.6.0. The former predates the updater. The latter checks download URLs against the old mixed-case repository name. A change to the Windows package layout also requires a manual upgrade until the updater understands the new layout.

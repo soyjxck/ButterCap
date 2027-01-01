@@ -257,7 +257,7 @@ pub fn controls(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
                                     true,
                                     |_, _, cx| {
                                         cx.open_url(
-                                            "https://github.com/soyjxck/ButterCap/releases/latest",
+                                            "https://github.com/soyjxck/buttercap/releases/latest",
                                         )
                                     },
                                 )

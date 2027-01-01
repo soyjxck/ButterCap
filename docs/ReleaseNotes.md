@@ -13,4 +13,4 @@ Choose **Butter Yellow**, **Dark** or **Light** from the new dashboard. Switch g
 
 This upgrade is manual. Close your games and use the old version to remove any managed DXGI proxy. Close ButterCap and back up `profiles.json`. Extract the entire `ButterCap-0.6.0-win-x64.zip` into a new writable folder. Copy your profiles there and run `ButterCap.exe`.
 
-For future compatible updates, press **F1** to check for a signed download.
+**Updating from v0.6.0** — When the next version is available, download the Windows ZIP from [GitHub Releases](https://github.com/soyjxck/buttercap/releases/latest) and follow the manual steps above with the new ZIP. The v0.6.0 updater expects the old capitalization of the repository name and rejects the new download URLs.

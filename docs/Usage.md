@@ -41,14 +41,16 @@ Open **Theme** in the title bar to switch between **Butter Yellow**, **Light** a
 
 ## Updates
 
-Open **Guide** using the question mark in the title bar or press **F1**. A complete Windows build checks for a newer stable [GitHub release](https://github.com/soyjxck/ButterCap/releases/latest) on startup. Turn off **Check on startup** for manual checks only. The preference lives in `ButterCap.updates`. The check contacts GitHub without uploading game profiles or frame data.
+**Upgrading from v0.5.0 or v0.6.0?** Download the [latest Windows ZIP](https://github.com/soyjxck/buttercap/releases/latest) manually. Version 0.5.0 predates the updater, and v0.6.0 expects the previous capitalization of the repository name. Close your games, remove any managed proxy or add-on, and exit ButterCap. Back up `profiles.json`, extract the new ZIP into a fresh writable folder and copy your profiles there.
+
+Open **Guide** using the question mark in the title bar or press **F1**. A complete Windows build checks for a newer stable [GitHub release](https://github.com/soyjxck/buttercap/releases/latest) on startup. Turn off **Check on startup** for manual checks only. The preference lives in `ButterCap.updates`. The check contacts GitHub without uploading game profiles or frame data.
 
 1. Choose **Check for updates** to check manually. A dot beside the question mark indicates a newer version.
 2. Select **Download update**. ButterCap checks the size and SHA-256 digest against GitHub’s release metadata, then verifies the ZIP's project signature with its built-in public key. Closing the app before installation discards the download.
 3. Close Orbit and connected games. Remove any installed ButterCap ReShade add-on first. If you installed a managed DXGI proxy, use **Remove proxy** in the original version before upgrading. See [removal and recovery](#troubleshooting-and-removal).
 4. Choose **Install & restart**. ButterCap closes and a helper replaces the files from the Windows ZIP, then reopens the app. The previous build stays in a `ButterCap-backup-…` folder. Profiles, theme preferences and CSV exports stay in the active folder. If an update stops partway through, the next startup checks the saved recovery record and restores the previous package when needed. Keep the backup and recovery record until that succeeds. The helper and downloaded ZIP remain in a `.buttercap-worker-…` folder.
 
-The update needs write access and a complete portable folder. If the package layout changes, download and extract the complete ZIP manually. If you are upgrading from v0.5.0, use this manual route once. That release predates the updater.
+The update needs write access and a complete portable folder. If the package layout changes, download and extract the complete ZIP manually.
 
 ## Try the limiter
 
