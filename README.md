@@ -14,7 +14,11 @@
 
 [**Download for Windows x64**](https://github.com/soyjxck/buttercap/releases/latest) &nbsp; · &nbsp; [Website](https://soyjxck.github.io/buttercap/) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/buttercap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
 
-Sponsor ButterCap on [**Ko-fi**](https://ko-fi.com/soyjack) or [**Buy Me a Coffee**](https://buymeacoffee.com/soyjack)
+<p align="center">
+  <a href="https://ko-fi.com/soyjack"><img src=".github/buttons/kofi.svg" height="42" alt="Support on Ko-fi"></a>
+  &nbsp;
+  <a href="https://buymeacoffee.com/soyjack"><img src=".github/buttons/coffee.svg" height="42" alt="Buy Me a Coffee"></a>
+</p>
 
 <img src="docs/ButterCap.png" width="760" alt="ButterCap in Butter Yellow, showing the Orbit demo with a 60 FPS cap and a 16.67 ms frame-time target">
 
