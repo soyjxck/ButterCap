@@ -4,8 +4,9 @@ use crate::{
     i18n::{self, tr},
     shell,
     state::Controller,
+    theme::{Palette, body, bold, line, rect},
 };
-use eframe::egui::{self, Rect, Ui};
+use eframe::egui::{self, Rect, RichText, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -68,9 +69,9 @@ impl Settings {
 pub fn show(ui: &mut Ui, bounds: Rect, model: &mut Controller) {
     let old = model.settings.clone();
     let mut content = ui.new_child(
-        egui::UiBuilder::new().max_rect(
+        egui::UiBuilder::new().id_salt("preferences").max_rect(
             bounds
-                .shrink2(egui::vec2(26., 16.))
+                .shrink2(vec2(27., 18.))
                 .with_min_y(bounds.top() + 65.),
         ),
     );
@@ -90,14 +91,93 @@ pub fn show(ui: &mut Ui, bounds: Rect, model: &mut Controller) {
     }
 }
 
+fn divider(ui: &mut Ui, c: &Palette) {
+    let (_, area) = ui.allocate_space(vec2(ui.available_width(), 9.));
+    line(
+        ui.painter(),
+        area.left_center(),
+        area.right_center(),
+        1.,
+        c.edge,
+    );
+}
+
+// Use the whole row as a single checkbox, including the visible label. The
+// switch stays aligned across languages, even when the label wraps.
+fn toggle(ui: &mut Ui, c: &Palette, key: &str, value: &mut bool) -> bool {
+    let width = ui.available_width();
+    let title = ui
+        .painter()
+        .layout(tr(key).into(), body(14.5), c.text, width - 65.);
+    let (_, row) = ui.allocate_space(vec2(width, (title.size().y + 16.).max(41.)));
+    let mut response = ui
+        .interact(row, ui.id().with(key), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *value, tr(key))
+    });
+    let p = ui.painter();
+    let center = row.center().y;
+    let track = rect(row.right() - 41., center - 10., 38., 20.);
+    let knob = ui.ctx().animate_bool_with_time(response.id, *value, 0.12);
+    let fill = c.well.lerp_to_gamma(c.accent, knob);
+    let edge = if response.hovered() {
+        c.trace
+    } else if *value {
+        c.accent
+    } else {
+        c.outline
+    };
+    p.galley(
+        pos2(row.left(), center - title.size().y / 2.),
+        title,
+        c.text,
+    );
+    p.rect(
+        track,
+        10,
+        fill,
+        Stroke::new(1_f32, edge),
+        StrokeKind::Inside,
+    );
+    p.circle_filled(
+        pos2(track.left() + 10. + 18. * knob, center),
+        7.,
+        c.secondary.lerp_to_gamma(c.on_accent, knob),
+    );
+    if response.has_focus() {
+        p.rect_stroke(
+            track.expand(2.),
+            12,
+            Stroke::new(1.5_f32, c.trace),
+            StrokeKind::Inside,
+        );
+    }
+    response.changed()
+}
+
+fn description(ui: &mut Ui, c: &Palette, key: &str) {
+    ui.add(egui::Label::new(RichText::new(tr(key)).font(body(13.)).color(c.secondary)).wrap());
+    ui.add_space(8.);
+}
+
 fn controls(ui: &mut Ui, model: &mut Controller) {
+    let c = model.theme.palette();
     let opts = &mut model.settings;
-    ui.spacing_mut().item_spacing.y = 9.;
+    ui.spacing_mut().item_spacing.y = 0.;
     ui.horizontal(|ui| {
-        ui.strong(tr("Language"));
+        ui.set_min_height(44.);
+        ui.label(RichText::new(tr("Language")).font(bold(14.5)));
+        let width = ui.available_width().min(212.);
+        ui.add_space((ui.available_width() - width - ui.spacing().item_spacing.x).max(0.));
+        ui.spacing_mut().interact_size.y = 32.;
         egui::ComboBox::from_id_salt("language")
             .selected_text(i18n::name(&opts.language))
-            .width(200.)
+            .width(width)
             .show_ui(ui, |ui| {
                 for &(code, _) in i18n::LANGUAGES.iter() {
                     if ui
@@ -109,14 +189,11 @@ fn controls(ui: &mut Ui, model: &mut Controller) {
                 }
             });
     });
-    ui.separator();
-    ui.checkbox(&mut opts.topmost, tr("Always on top"));
-    ui.checkbox(&mut opts.tray, tr("Minimize to tray"));
+    divider(ui, c);
+    toggle(ui, c, "Always on top", &mut opts.topmost);
+    toggle(ui, c, "Minimize to tray", &mut opts.tray);
     let mut startup = model.startup;
-    if ui
-        .checkbox(&mut startup, tr("Start with Windows"))
-        .changed()
-    {
+    if toggle(ui, c, "Start with Windows", &mut startup) {
         match shell::set_startup(startup) {
             Ok(()) => {
                 model.startup = startup;
@@ -128,12 +205,20 @@ fn controls(ui: &mut Ui, model: &mut Controller) {
             Err(e) => model.settings_message = Some(format!("Cannot change startup. {e}")),
         }
     }
-    ui.checkbox(&mut opts.follow, tr("Follow foreground games"));
-    ui.separator();
-    ui.checkbox(&mut opts.hotkeys, tr("Global hotkeys"));
-    ui.small(tr("Alt+Shift+L toggles the selected limit. Alt+Shift+Up/Down adjusts it by 1 FPS. Alt+Shift+B shows or hides ButterCap."));
-    ui.checkbox(&mut opts.gamepad, tr("Gamepad controls"));
-    ui.small(tr("View + Menu shows or hides ButterCap. On the dashboard use A to toggle, B to minimize, up/down for FPS and the shoulder buttons to switch games."));
+    toggle(ui, c, "Follow foreground games", &mut opts.follow);
+    divider(ui, c);
+    toggle(ui, c, "Global hotkeys", &mut opts.hotkeys);
+    description(
+        ui,
+        c,
+        "Alt+Shift+L toggles the selected limit. Alt+Shift+Up/Down adjusts it by 1 FPS. Alt+Shift+B shows or hides ButterCap.",
+    );
+    toggle(ui, c, "Gamepad controls", &mut opts.gamepad);
+    description(
+        ui,
+        c,
+        "View + Menu shows or hides ButterCap. On the dashboard use A to toggle, B to minimize, up/down for FPS and the shoulder buttons to switch games.",
+    );
     if model.settings_read_only {
         ui.colored_label(
             model.theme.palette().warning,

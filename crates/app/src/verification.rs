@@ -1,6 +1,7 @@
 //! Opt-in end-to-end checks. The portable build omits this entire module.
 //! cargo xtask desktop runs a separate copy in a new disposable directory.
 use crate::state::{Controller, Panel};
+use crate::theme::Theme;
 use buttercap_controller::{Book, LaunchMode};
 use buttercap_ipc::FrameSource;
 use eframe::egui::{Context, Event, ViewportCommand as Window, vec2};
@@ -285,11 +286,15 @@ impl Run {
                     assert!(model.frozen());
                     let mut csv = fs::File::create(model.folder.join("Orbit.csv")).unwrap();
                     model.write_csv(&mut csv).unwrap();
+                    model.theme = Theme::Dark;
+                    model.theme.apply(ctx);
                     ctx.send_viewport_cmd(Window::InnerSize(vec2(684., 598.)));
                     Stage::Frozen
                 }
                 Stage::Frozen => {
                     model.freeze();
+                    model.theme = Theme::Light;
+                    model.theme.apply(ctx);
                     ctx.send_viewport_cmd(Window::InnerSize(vec2(794., 700.)));
                     model.edit = "59.94".into();
                     model.commit_edit(true);
@@ -298,6 +303,8 @@ impl Run {
                 }
                 Stage::Fractional => {
                     assert!((43.0..62.4).contains(&model.frames.fps));
+                    model.theme = Theme::ButterYellow;
+                    model.theme.apply(ctx);
                     model.set(buttercap_controller::Profile {
                         enabled: false,
                         ..model.profile()

@@ -90,13 +90,16 @@ impl Desktop {
         line(&p, pos2(0., 55.5), pos2(w, 55.5), 1., c.edge);
         p.image(
             self.logo.id(),
-            rect(23., 11., 34., 34.),
+            rect(20., 13., 30., 30.),
             rect(0., 0., 1., 1.),
             Color32::WHITE,
         );
-        words(&p, pos2(66., 28.5), "ButterCap", bold(20.), c.text);
+        words(&p, pos2(60., 28.), "ButterCap", bold(18.5), c.text);
+        let count = self.model.running_games.len();
+        let attach_width = if count > 0 { 136. } else { 112. };
+        let attach = rect(w - 363. - attach_width, 11., attach_width, 34.);
         let bar = ui.interact(
-            rect(5., 5., w - 530., 50.),
+            rect(5., 5., attach.left() - 10., 45.),
             ui.id().with("drag"),
             Sense::click_and_drag(),
         );
@@ -105,9 +108,72 @@ impl Desktop {
         } else if bar.drag_started() {
             ui.ctx().send_viewport_cmd(Window::StartDrag);
         }
+        let picker = action(ui, "running games", attach, true, || {
+            WidgetInfo::labeled(WidgetType::Button, true, tr("Attach"))
+        });
+        let hover = picker.hovered();
+        let (bg, fg) = if count > 0 {
+            (
+                if hover {
+                    c.strong.lerp_to_gamma(c.on_strong, 0.1)
+                } else {
+                    c.strong
+                },
+                c.on_strong,
+            )
+        } else {
+            (if hover { c.hover } else { c.well }, c.text)
+        };
+        p.rect_filled(attach, 8, bg);
+        let label = tr("Attach");
+        let max_label = 74.;
+        let natural = p.layout_no_wrap(label.into(), bold(13.5), fg).size().x;
+        let size = (13.5 * max_label / natural.max(max_label)).max(10.);
+        let label_width = p
+            .layout_no_wrap(label.into(), bold(size), fg)
+            .size()
+            .x
+            .min(max_label);
+        let center = attach.left() + 56.;
+        icon(
+            &p,
+            pos2(center - label_width / 2. - 5., 28.),
+            Glyph::Game,
+            fg,
+        );
+        clipped(
+            &p,
+            rect(center - label_width / 2. + 12., 11., max_label, 34.),
+            label,
+            bold(size),
+            fg,
+        );
+        if count > 0 {
+            let at = attach.right_center() - vec2(18., 0.);
+            p.circle_filled(at, 9.5, c.accent);
+            middle(
+                &p,
+                at,
+                if count > 9 {
+                    "9+".into()
+                } else {
+                    count.to_string()
+                },
+                bold(10.5),
+                c.on_accent,
+            );
+        }
+        c.focus(&p, &picker, 8);
+        if picker
+            .on_hover_text(format!("{} ({count})  ·  Ctrl+R", tr("Running games")))
+            .clicked()
+        {
+            self.model.open_running();
+        }
+        let next_theme = self.model.theme.menu(ui, rect(w - 351., 11., 104., 34.));
         if c.button(
             ui,
-            rect(w - 524., 10., 40., 36.),
+            rect(w - 241., 10., 38., 36.),
             "Settings",
             Some(Glyph::Settings),
             Kind::Bare,
@@ -118,62 +184,25 @@ impl Desktop {
         {
             self.model.panel = Panel::Settings;
         }
-        let next_theme = self.model.theme.menu(ui, rect(w - 478., 10., 102., 36.));
-        let count = self.model.running_games.len();
+        let update = self.model.updates.available();
+        let guide = rect(w - 198., 10., 38., 36.);
         if c.button(
             ui,
-            rect(w - 369., 10., 136., 36.),
-            "Attach",
-            Some(Glyph::Game),
-            if count == 0 {
-                Kind::Secondary
-            } else {
-                Kind::Strong
-            },
+            guide,
+            if update { "Update" } else { "Guide" },
+            Some(Glyph::Help),
+            Kind::Bare,
             true,
         )
-        .on_hover_text(format!("Running games ({count})  ·  Ctrl+R"))
-        .clicked()
-        {
-            self.model.open_running();
-        }
-        if count > 0 {
-            let at = pos2(w - 248., 28.);
-            p.circle_filled(at, 10., c.on_selected);
-            middle(
-                &p,
-                at,
-                if count > 9 {
-                    "9+".into()
-                } else {
-                    count.to_string()
-                },
-                bold(11.),
-                c.selected,
-            );
-        }
-        if c.button(
-            ui,
-            rect(w - 228., 10., 81., 36.),
-            if self.model.updates.available() {
-                "Update"
-            } else {
-                "Guide"
-            },
-            (!self.model.updates.available()).then_some(Glyph::Help),
-            if self.model.updates.available() {
-                Kind::Strong
-            } else {
-                Kind::Bare
-            },
-            true,
-        )
-        .on_hover_text("Guide and updates  ·  F1")
+        .on_hover_text("F1")
         .clicked()
         {
             self.model.panel = Panel::Guide;
         }
-        line(&p, pos2(w - 139., 18.), pos2(w - 139., 38.), 1., c.outline);
+        if update {
+            p.circle_filled(guide.right_top() + vec2(-5., 6.), 4., c.positive);
+        }
+        line(&p, pos2(w - 148., 18.), pos2(w - 148., 38.), 1., c.edge);
         let zoom = if maximized {
             ("Restore", Glyph::Restore)
         } else {
@@ -185,7 +214,7 @@ impl Desktop {
         {
             if c.button(
                 ui,
-                rect(w - 130. + i as f32 * 41.5, 7., 40., 42.),
+                rect(w - 139. + i as f32 * 44., 7., 42., 42.),
                 name,
                 Some(glyph),
                 Kind::Bare,
@@ -207,7 +236,8 @@ impl Desktop {
         let c = self.model.theme.palette();
         let model = &mut self.model;
         let p = ui.painter().clone();
-        let bounds = rect(24., 76., w - 344., 63.);
+        // Keep the full selector row clickable, including the renderer details.
+        let bounds = rect(14., 67., w - 326., 62.);
         let active = &model.active;
         let pick = action(ui, "choose target", bounds, true, || {
             WidgetInfo::labeled(
@@ -217,22 +247,17 @@ impl Desktop {
             )
         });
         let open = Popup::is_id_open(ui.ctx(), Id::new("targets menu"));
-        let border = if pick.hovered() || open {
-            c.trace
-        } else {
-            c.edge
-        };
-        p.rect(
-            bounds,
-            11,
-            c.surface,
-            Stroke::new(1_f32, border),
-            StrokeKind::Inside,
+        if pick.hovered() || open {
+            p.rect_filled(bounds, 10, c.hover);
+        }
+        p.rect_filled(
+            rect(21., 76., 44., 44.),
+            12,
+            c.surface.lerp_to_gamma(c.accent, 0.28),
         );
-        p.rect_filled(rect(36., 87.5, 39., 39.), 10, c.well);
         icon(
             &p,
-            pos2(55.5, 107.),
+            pos2(43., 98.),
             if active.demo {
                 Glyph::Orbit
             } else {
@@ -240,26 +265,27 @@ impl Desktop {
             },
             c.trace,
         );
+        let title = active.title();
+        let title_width = p
+            .layout_no_wrap(title.clone(), bold(18.), c.text)
+            .size()
+            .x
+            .min(bounds.right() - 112.);
         clipped(
             &p,
-            rect(86., 87., bounds.width() - 102., 24.),
-            &active.title(),
-            bold(16.),
+            rect(78., 75., title_width + 1., 24.),
+            &title,
+            bold(18.),
             c.text,
         );
         clipped(
             &p,
-            rect(86., 109., bounds.width() - 102., 19.),
+            rect(78., 100., bounds.right() - 86., 19.),
             &model.active_detail(),
             body(12.5),
             c.secondary,
         );
-        icon(
-            &p,
-            pos2(bounds.right() - 23., 107.5),
-            Glyph::Down,
-            c.secondary,
-        );
+        icon(&p, pos2(94. + title_width, 88.), Glyph::Down, c.secondary);
         c.focus(&p, &pick, 11);
         let pick = pick.on_hover_text(format!("Select an application\n{}", active.path.display()));
         let mut next = None;
@@ -334,7 +360,7 @@ impl Desktop {
         if let Some(index) = next {
             model.select(index);
         }
-        let second = rect(w - 309., 76., 138., 63.);
+        let second = rect(w - 300., 78., 146., 40.);
         if model.active.demo {
             if model.demo.is_some() {
                 let label = if model.stopping {
@@ -357,21 +383,21 @@ impl Desktop {
             } else {
                 p.rect(
                     second,
-                    11,
+                    8,
                     c.surface,
                     Stroke::new(1_f32, c.edge),
                     StrokeKind::Inside,
                 );
-                let split = second.right() - 40.;
+                let split = second.right() - 37.;
                 line(
                     &p,
-                    pos2(split, second.top() + 15.),
-                    pos2(split, second.bottom() - 15.),
+                    pos2(split, second.top() + 10.),
+                    pos2(split, second.bottom() - 10.),
                     1.,
                     c.edge,
                 );
                 let start = second.with_max_x(split).shrink(3.);
-                if c.button(ui, start, "Start demo", None, Kind::Bare, true)
+                if c.button(ui, start, "Start demo", Some(Glyph::Play), Kind::Bare, true)
                     .clicked()
                 {
                     model.toggle_demo(owner);
@@ -462,7 +488,7 @@ impl Desktop {
         }
         if c.button(
             ui,
-            rect(w - 162., 76., 138., 63.),
+            rect(w - 144., 78., 124., 40.),
             "Add game",
             Some(Glyph::Plus),
             Kind::Primary,
@@ -489,10 +515,10 @@ impl Desktop {
         } else {
             base.min(ceiling)
         };
-        c.card(&p, rect(24., 154., w - 48., 143.));
-        let title = words(&p, pos2(46., 187.), "Frame limit", bold(18.), c.text);
-        let x = title.right() + 16.;
-        line(&p, pos2(x, 180.), pos2(x, 196.), 1., c.edge);
+        c.card(&p, rect(20., 140., w - 40., 137.));
+        let title = words(&p, pos2(42., 169.), "Frame limit", bold(16.), c.text);
+        let x = title.right() + 12.;
+        p.circle_filled(pos2(x, 170.), 1.7, c.outline);
         let msg = match (effective, profile.enabled) {
             _ if model.detached() => format!("{}  ·  {}", tr("Detached"), tr("Edit limit")),
             (_, true) if model.multiplier() > 1 => format!(
@@ -518,16 +544,16 @@ impl Desktop {
         let toggle_label = tr(if profile.enabled { "On" } else { "Off" });
         let toggle_text = p.layout_no_wrap(
             toggle_label.into(),
-            bold(14.),
+            bold(13.),
             if profile.enabled { c.text } else { c.secondary },
         );
-        let toggle_width = (toggle_text.size().x + 68.).max(88.);
-        let toggle = rect(w - 42. - toggle_width, 166., toggle_width, 43.);
+        let toggle_width = (toggle_text.size().x + 62.).max(86.);
+        let toggle = rect(w - 36. - toggle_width, 149., toggle_width, 40.);
         clipped(
             &p,
-            rect(x + 15., 174., toggle.left() - x - 22., 28.),
+            rect(x + 10., 155., toggle.left() - x - 18., 28.),
             &msg,
-            body(13.5),
+            body(13.),
             c.secondary,
         );
 
@@ -544,40 +570,30 @@ impl Desktop {
         });
         p.galley(
             pos2(
-                w - 103. - toggle_text.size().x,
-                188. - toggle_text.size().y / 2.,
+                w - 93. - toggle_text.size().x,
+                toggle.center().y - toggle_text.size().y / 2.,
             ),
             toggle_text,
             c.text,
         );
-        let track = rect(w - 93., 175., 46., 25.);
-        p.rect(
+        let track = rect(w - 84., 157., 42., 24.);
+        let on = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("switch"), profile.enabled, 0.12);
+        let fill = c.outline.lerp_to_gamma(c.selected, on);
+        p.rect_filled(
             track,
-            13,
-            if profile.enabled { c.selected } else { c.well },
-            Stroke::new(
-                1_f32,
-                if response.hovered() {
-                    c.trace
-                } else if profile.enabled {
-                    c.selected
-                } else {
-                    c.outline
-                },
-            ),
-            StrokeKind::Inside,
+            12,
+            if response.hovered() {
+                fill.lerp_to_gamma(c.text, 0.07)
+            } else {
+                fill
+            },
         );
         p.circle_filled(
-            pos2(
-                track.left() + if profile.enabled { 33.5 } else { 12.5 },
-                track.center().y,
-            ),
-            8.3,
-            if profile.enabled {
-                c.on_selected
-            } else {
-                c.secondary
-            },
+            pos2(track.left() + 12. + 18. * on, track.center().y),
+            8.5,
+            Color32::WHITE.lerp_to_gamma(c.on_selected, on),
         );
         c.focus(&p, &response, 13);
         if response
@@ -594,7 +610,7 @@ impl Desktop {
             });
         }
 
-        let field = rect(46., 217., 237., 60.);
+        let field = rect(42., 196., 236., 58.);
         let focused = ui.ctx().memory(|mem| mem.has_focus(edit_id()));
         let confirmed = focused && ui.input(|i| i.key_pressed(Key::Enter));
         let invalid = focused && parse_rate(&model.edit).is_none();
@@ -603,7 +619,7 @@ impl Desktop {
         } else if focused {
             c.trace
         } else {
-            c.outline
+            c.edge
         };
         p.rect(
             field,
@@ -612,12 +628,12 @@ impl Desktop {
             Stroke::new(if focused { 1.7_f32 } else { 1_f32 }, color),
             StrokeKind::Inside,
         );
-        let value_font = bold(if model.edit.chars().count() > 6 {
-            22.
-        } else {
-            28.
+        let value_font = bold(match model.edit.chars().count() {
+            0..=4 => 31.,
+            5 | 6 => 26.,
+            _ => 21.,
         });
-        let editor = rect(93., 223., 114., 48.);
+        let editor = rect(87., 201., 114., 48.);
         let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(editor));
         let mut edit = TextEdit::singleline(&mut model.edit)
             .id(edit_id())
@@ -634,7 +650,7 @@ impl Desktop {
         let width = edit.galley.size().x;
         words(
             &p,
-            pos2((editor.center().x + width / 2. + 8.).min(210.), 248.5),
+            pos2((editor.center().x + width / 2. + 8.).min(204.), 228.),
             "FPS",
             bold(12.),
             c.secondary,
@@ -664,14 +680,14 @@ impl Desktop {
         let mut held = false;
         for (x, name, symbol, delta, enabled) in [
             (
-                50.,
+                46.,
                 "Decrease by 1 FPS",
                 Glyph::Minus,
                 -1000,
                 profile.milli_fps > MIN,
             ),
             (
-                237.,
+                233.,
                 "Increase by 1 FPS",
                 Glyph::Plus,
                 1000,
@@ -680,7 +696,7 @@ impl Desktop {
         ] {
             let b = c.button(
                 ui,
-                rect(x, 224., 42., 46.),
+                rect(x, 204., 41., 42.),
                 name,
                 Some(symbol),
                 Kind::Bare,
@@ -708,12 +724,14 @@ impl Desktop {
         if !held {
             self.repeat = None;
         }
-        let room = w - 350.;
+        let rail = rect(298., 200., w - 340., 50.);
+        p.rect_filled(rail, 10, c.well);
+        let room = rail.width() - 8.;
         let count = PRESETS.len() as f32;
-        let width = (room - (count - 1.) * 6.) / count;
+        let width = (room - (count - 1.) * 3.) / count;
         for (i, value) in PRESETS.into_iter().enumerate() {
             let active = profile.enabled && profile.milli_fps == value * 1000;
-            let bounds = rect(303. + i as f32 * (width + 6.), 226., width, 42.);
+            let bounds = rect(rail.left() + 4. + i as f32 * (width + 3.), 204., width, 42.);
             if c.button(
                 ui,
                 bounds,
@@ -755,7 +773,7 @@ impl Desktop {
             )
         };
         let right = p.text(
-            pos2(w - 27., h - 24.),
+            pos2(w - 23., h - 22.),
             Align2::RIGHT_CENTER,
             tr(&summary),
             body(12.5),
@@ -800,7 +818,7 @@ impl Desktop {
                 "Choose Play options to start your game with ButterCap."
             }
         });
-        let left = rect(27., h - 40., right.left() - 42., 32.);
+        let left = rect(23., h - 38., right.left() - 38., 32.);
         let elided = clipped(
             p,
             left,
@@ -870,7 +888,7 @@ impl Desktop {
                 chart::show(
                     ui,
                     &mut self.model,
-                    rect(24., 313., w - 48., h - 361.),
+                    rect(20., 293., w - 40., h - 337.),
                     owner,
                 );
                 self.footer(ui, w, h);

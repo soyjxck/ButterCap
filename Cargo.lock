@@ -459,7 +459,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "buttercap-addon"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "buttercap-ipc",
  "buttercap-limiter",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "buttercap-controller",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-controller"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "buttercap-ipc",
  "serde",
@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-directx"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "buttercap-limiter",
  "buttercap-present",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-dxgi-proxy"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "buttercap-ipc",
  "buttercap-limiter",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-graphics-test"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ash",
  "buttercap-present",
@@ -533,21 +533,21 @@ dependencies = [
 
 [[package]]
 name = "buttercap-injector"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "buttercap-ipc"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "buttercap-limiter"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "buttercap-ipc",
  "buttercap-present",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-native"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "buttercap-limiter",
  "winresource",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-opengl"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "buttercap-limiter",
  "buttercap-present",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-orbit"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "buttercap-present",
  "windows 0.62.2",
@@ -585,14 +585,14 @@ dependencies = [
 
 [[package]]
 name = "buttercap-present"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "buttercap-vulkan"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ash",
  "buttercap-ipc",
@@ -3770,7 +3770,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "buttercap-controller",

@@ -4,7 +4,7 @@ members = ["crates/*", "xtask"]
 default-members = ["crates/app", "crates/orbit", "crates/vulkan", "crates/directx", "crates/opengl", "crates/dxgi-proxy", "crates/native", "crates/ipc", "crates/limiter"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 authors = ["ButterCap contributors"]

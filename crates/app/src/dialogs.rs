@@ -39,9 +39,10 @@ pub fn show(ctx: &Context, model: &mut Controller, owner: HWND) {
             let (bounds, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             let at = bounds.min;
             let p = ui.painter();
-            p.rect_filled(rect(at.x + 27., at.y + 17., 32., 32.), 9, c.well);
-            icon(p, at + vec2(43., 33.), glyph, c.trace);
-            words(p, at + vec2(70., 33.), title, bold(20.), c.text);
+            let badge = rect(at.x + 27., at.y + 16., 32., 32.);
+            p.rect_filled(badge, 9, c.surface.lerp_to_gamma(c.accent, 0.24));
+            icon(p, badge.center(), glyph, c.text);
+            words(p, at + vec2(71., 32.), title, bold(19.), c.text);
             if c.button(
                 ui,
                 rect(bounds.right() - 61., at.y + 14., 38., 38.),
@@ -108,7 +109,9 @@ fn guide(p: &Painter, bounds: Rect, theme: Theme) {
             "Use the demo arrow to pick Direct3D 11 or OpenGL. Space pauses Orbit. Esc exits. Freeze the graph and hover to see CPU and wait times.",
         ),
     ] {
-        icon(p, pos2(left + 16., top + y), glyph, c.trace);
+        let badge = rect(left, top + y - 12., 32., 32.);
+        p.rect_filled(badge, 8, c.well);
+        icon(p, badge.center(), glyph, c.secondary);
         words(p, pos2(left + 43., top + y), title, bold(16.), c.text);
         paragraph(
             p,
@@ -135,11 +138,11 @@ fn guide(p: &Painter, bounds: Rect, theme: Theme) {
     .enumerate()
     {
         let x = left + index as f32 * width / 4.;
-        let keycap = rect(x + width / 8. - 26.5, top + 375., 53., 24.);
+        let keycap = rect(x + width / 8. - 28., top + 375., 56., 24.);
         p.rect(
             keycap,
-            5,
-            c.well,
+            6,
+            c.input,
             Stroke::new(1_f32, c.edge),
             StrokeKind::Inside,
         );
@@ -335,16 +338,24 @@ impl RunningEntry {
         let top = row.top();
         let width = right - left - 117.;
         let p = ui.painter();
-        let fill = if self.live {
-            c.surface.lerp_to_gamma(c.positive, 0.07)
-        } else {
-            c.input
-        };
-        p.rect(row, 9, fill, Stroke::new(1_f32, c.edge), StrokeKind::Inside);
+        p.rect(
+            row,
+            10,
+            c.surface,
+            Stroke::new(1_f32, c.edge),
+            StrokeKind::Inside,
+        );
+        if self.live {
+            p.circle_filled(
+                pos2(left - 13., top + 21.),
+                7.,
+                c.surface.lerp_to_gamma(c.positive, 0.12),
+            );
+        }
         p.circle_filled(
             pos2(left - 13., top + 21.),
             4.,
-            if self.live { c.positive } else { c.secondary },
+            if self.live { c.positive } else { c.disabled },
         );
         clipped(
             p,
@@ -427,9 +438,11 @@ fn running(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     let list = rect(x, y + 97., w, 276.);
     let mut choice = None;
     if model.running_games.is_empty() {
-        p.rect_filled(list, 12, c.well);
+        p.rect_filled(list, 10, c.well);
         let center = list.center();
-        icon(&p, center - vec2(0., 36.), Glyph::Game, c.trace);
+        let badge = Rect::from_center_size(center - vec2(0., 40.), vec2(44., 44.));
+        p.rect_filled(badge, 13, c.surface);
+        icon(&p, badge.center(), Glyph::Game, c.text);
         middle(
             &p,
             center,
@@ -441,11 +454,15 @@ fn running(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
             bold(17.),
             c.text,
         );
-        middle(
-            &p,
-            center + vec2(0., 27.),
-            "Steam titles and connected games will appear here.",
-            body(14.),
+        let hint = p.layout(
+            tr("Steam titles and connected games will appear here.").into(),
+            body(13.5),
+            c.secondary,
+            w - 32.,
+        );
+        p.galley(
+            pos2(center.x - hint.size().x / 2., center.y + 17.),
+            hint,
             c.secondary,
         );
     } else {
@@ -520,24 +537,20 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
     let w = bounds.width() - 54.;
     let r = x + w;
     let target = rect(x, y + 62., w, 63.);
-    p.rect(
-        target,
-        12,
-        c.well,
-        Stroke::new(1_f32, c.edge),
-        StrokeKind::Inside,
-    );
-    icon(&p, pos2(x + 28., y + 94.), Glyph::Game, c.trace);
+    p.rect_filled(target, 10, c.well);
+    let badge = Rect::from_center_size(pos2(x + 30., target.center().y), vec2(36., 36.));
+    p.rect_filled(badge, 9, c.surface);
+    icon(&p, badge.center(), Glyph::Game, c.text);
     clipped(
         &p,
-        rect(x + 53., y + 70., w - 149., 25.),
+        rect(x + 60., y + 70., w - 127., 25.),
         &model.active.title(),
         bold(16.),
         c.text,
     );
     clipped(
         &p,
-        rect(x + 53., y + 95., w - 65., 22.),
+        rect(x + 60., y + 95., w - 74., 22.),
         &model.active.location(),
         body(12.5),
         c.secondary,
@@ -545,11 +558,13 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
     ui.interact(target, ui.id().with("selected game"), egui::Sense::hover())
         .on_hover_text(model.active.path.display().to_string());
     if let Some(setup) = &model.setup {
-        p.text(
-            pos2(r - 15., y + 83.),
-            Align2::RIGHT_CENTER,
+        let bits = rect(r - 54., y + 71., 41., 22.);
+        p.rect_filled(bits, 6, c.surface);
+        middle(
+            &p,
+            bits.center(),
             if setup.bits() == 64 { "x64" } else { "x86" },
-            bold(13.),
+            bold(12.),
             c.secondary,
         );
     }
@@ -938,11 +953,22 @@ fn options(ui: &mut Ui, bounds: Rect, model: &mut Controller, owner: HWND) {
     let x = bounds.left() + 27.;
     let w = bounds.width() - 54.;
     let y = bounds.top();
-    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(rect(x, y + 66., w, 393.)));
+    let mut content = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("game options")
+            .max_rect(rect(x, y + 66., w, 393.)),
+    );
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(&mut content, |ui| option_controls(ui, model, owner));
 
+    line(
+        ui.painter(),
+        pos2(x, y + 466.),
+        pos2(x + w, y + 466.),
+        1.,
+        c.edge,
+    );
     if c.button(
         ui,
         rect(x + w - 112., y + 477., 112., 40.),
@@ -957,45 +983,95 @@ fn options(ui: &mut Ui, bounds: Rect, model: &mut Controller, owner: HWND) {
     }
 }
 
+fn option_note(ui: &mut Ui, c: &Palette, text: &str) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(tr(text))
+                .font(body(12.5))
+                .color(c.secondary),
+        )
+        .wrap(),
+    );
+}
+
+fn option_action(ui: &mut Ui, c: &Palette, heading: &str, label: &str, enabled: bool) -> bool {
+    let (_, row) = ui.allocate_space(vec2(ui.available_width(), 32.));
+    let text = ui
+        .painter()
+        .layout_no_wrap(tr(label).into(), bold(15.), c.text);
+    let width = (text.size().x + 30.).clamp(148., row.width() * 0.65);
+    let button = row.with_min_x(row.right() - width);
+    clipped(
+        ui.painter(),
+        row.with_max_x(button.left() - 10.),
+        heading,
+        bold(15.),
+        c.text,
+    );
+    c.button(ui, button, label, None, Kind::Secondary, enabled)
+        .clicked()
+}
+
+fn multiplier_choices(ui: &mut Ui, model: &mut Controller) {
+    let c = model.theme.palette();
+    let auto = model.auto_generation();
+    let selected = if auto { 0 } else { model.manual_multiplier() };
+    let (_, row) = ui.allocate_space(vec2(ui.available_width(), 34.));
+    // Localized Auto and Off can be longer than the numeric choices. Share
+    // the balance equally across the seven fixed multipliers.
+    let gap = 5.;
+    let available = row.width() - 8. * gap;
+    let [automatic, off] = ["Auto", "Off"].map(|key| {
+        let text = ui
+            .painter()
+            .layout_no_wrap(tr(key).into(), bold(13.), c.text);
+        (text.size().x + 22.).clamp(available / 9., available / 4.)
+    });
+    let fixed = (available - automatic - off) / 7.;
+    let mut left = row.left();
+    for n in 0..=8 {
+        let (width, label) = match n {
+            0 => (automatic, "Auto".to_owned()),
+            1 => (off, "Off".to_owned()),
+            _ => (fixed, format!("{n}×")),
+        };
+        let bounds = rect(left, row.top(), width, row.height());
+        if c.button(ui, bounds, &label, None, Kind::Choice(selected == n), true)
+            .clicked()
+        {
+            model.choose_generation(n == 0, n.max(1));
+        }
+        left += width + gap;
+    }
+}
+
 fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
     use buttercap_controller::AddonStatus;
     let c = model.theme.palette();
-    ui.spacing_mut().item_spacing.y = 8.;
-    ui.strong(format!(
-        "{}   ·   {}",
-        tr("Frame generation"),
-        model.active.title()
-    ));
-    let auto = model.auto_generation();
-    ui.horizontal_wrapped(|ui| {
-        if ui.selectable_label(auto, tr("Auto")).clicked() {
-            model.choose_generation(true, 1);
-        }
-        for n in 1..=8 {
-            if ui
-                .selectable_label(
-                    !auto && model.manual_multiplier() == n,
-                    if n == 1 {
-                        tr("Off").to_owned()
-                    } else {
-                        format!("{n}×")
-                    },
-                )
-                .clicked()
-            {
-                model.choose_generation(false, n);
-            }
-        }
+    ui.spacing_mut().item_spacing.y = 6.;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(tr("Frame generation")).font(bold(15.)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let name = egui::RichText::new(model.active.title())
+                .font(body(13.))
+                .color(c.secondary);
+            ui.add(egui::Label::new(name).truncate())
+                .on_hover_text(model.active.path.display().to_string());
+        });
     });
+    multiplier_choices(ui, model);
     let base = buttercap_ipc::base_rate(model.profile().milli_fps, model.multiplier());
-    ui.label(format!(
-        "{} FPS ÷ {}× → {} {}   ·   {}",
-        format_rate(model.profile().milli_fps),
-        model.multiplier(),
-        format_rate(base),
-        tr("base FPS"),
-        model.generation_label()
-    ));
+    ui.label(
+        egui::RichText::new(format!(
+            "{} FPS ÷ {}× → {} {}   ·   {}",
+            format_rate(model.profile().milli_fps),
+            model.multiplier(),
+            format_rate(base),
+            tr("base FPS"),
+            model.generation_label()
+        ))
+        .font(bold(13.5)),
+    );
     if let Some(status) = model.driver_status {
         let mut flags = Vec::new();
         if status.multiplier != 0 {
@@ -1011,19 +1087,25 @@ fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
             flags.push("NvAPI_D3D_Sleep".to_owned());
         }
         if !flags.is_empty() {
-            ui.small(format!(
-                "Direct3D {}   ·   {}",
-                status.api,
-                flags.join("   ·   ")
-            ));
+            option_note(
+                ui,
+                c,
+                &format!("Direct3D {}   ·   {}", status.api, flags.join("   ·   ")),
+            );
         }
     }
-    if auto {
-        ui.small(tr(
+    if model.auto_generation() {
+        option_note(
+            ui,
+            c,
             "Automatically use 2× when the NVIDIA profile enables Smooth Motion for this renderer.",
-        ));
+        );
     }
-    ui.small(tr("Match the game's output multiplier. SDK reports take priority. Graph and CSV show base frames."));
+    option_note(
+        ui,
+        c,
+        "Match the game's output multiplier. SDK reports take priority. Graph and CSV show base frames.",
+    );
     if model.profile().milli_fps < model.multiplier() * 10_000 {
         ui.colored_label(
             c.warning,
@@ -1031,47 +1113,61 @@ fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
         );
     }
     ui.separator();
-    ui.strong(tr("Launcher"));
-    if ui.button(tr("Create game shortcut")).clicked() {
+    if option_action(ui, c, "Launcher", "Create game shortcut", true) {
         model.game_shortcut(owner);
     }
-    ui.small(tr(
+    option_note(
+        ui,
+        c,
         "Start this saved profile from a shortcut with its selected launch mode.",
-    ));
-    ui.horizontal(|ui| {
-        if ui.button(tr("Choose launcher")).clicked() {
-            model.choose_launcher(owner);
-        }
-        if model.launcher().is_some() && ui.button(tr("Remove")).clicked() {
-            model.save_options(None, model.manual_multiplier());
-        }
-    });
+    );
+    let (_, row) = ui.allocate_space(vec2(ui.available_width(), 32.));
+    let linked = model.launcher().is_some();
+    let choose = if linked {
+        row.with_max_x(row.right() - 125.)
+    } else {
+        row
+    };
+    if c.button(ui, choose, "Choose launcher", None, Kind::Secondary, true)
+        .clicked()
+    {
+        model.choose_launcher(owner);
+    }
+    if linked
+        && c.button(
+            ui,
+            row.with_min_x(row.right() - 117.),
+            "Remove",
+            None,
+            Kind::Bare,
+            true,
+        )
+        .clicked()
+    {
+        model.save_options(None, model.manual_multiplier());
+    }
     if let Some(path) = model.launcher() {
         ui.add(egui::Label::new(path.display().to_string()).truncate())
             .on_hover_text(path.display().to_string());
     }
-    ui.small(tr("Link a launcher to the game's rendering EXE. When one process matches, select Attach to connect."));
-    ui.separator();
+    option_note(
+        ui,
+        c,
+        "Link a launcher to the game's rendering EXE. When one process matches, select Attach to connect.",
+    );
     if let Some(addon) = &model.addon {
+        ui.separator();
         let status = addon.status();
-        ui.horizontal(|ui| {
-            ui.strong("ReShade");
-            let label = if status == AddonStatus::Installed {
-                "Remove add-on"
-            } else {
-                "Install add-on"
-            };
-            if ui
-                .add_enabled(
-                    !model.running()
-                        && matches!(status, AddonStatus::Ready | AddonStatus::Installed),
-                    egui::Button::new(tr(label)),
-                )
-                .clicked()
-            {
-                model.change_addon();
-            }
-        });
+        let label = if status == AddonStatus::Installed {
+            "Remove add-on"
+        } else {
+            "Install add-on"
+        };
+        let enabled =
+            !model.running() && matches!(status, AddonStatus::Ready | AddonStatus::Installed);
+        if option_action(ui, c, "ReShade", label, enabled) {
+            model.change_addon();
+        }
         let note = match status {
             AddonStatus::Ready => {
                 "Close the game first. Installs the ButterCap add-on beside this EXE. Requires ReShade with full add-on support."
@@ -1092,7 +1188,7 @@ fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
                 "Extract the complete ButterCap package for ReShade integration."
             }
         };
-        ui.small(tr(note));
+        option_note(ui, c, note);
     }
     if let Some(error) = &model.setup_error {
         ui.colored_label(c.warning, error);

@@ -265,13 +265,13 @@ fn dashboard_pointer_keyboard_and_persistence() {
     test.key(Key::Escape, Modifiers::NONE);
     assert!(test.app.model.panel == Panel::Main);
     test.time += 0.5;
-    test.click(724., 187.);
+    test.click(731., 169.);
     assert_eq!(test.app.model.profile().request(), 0);
-    test.click(411., 246.);
+    test.click(411., 225.);
     assert_eq!(test.app.model.profile().request(), 60_000);
-    test.click(258., 247.);
+    test.click(253., 225.);
     assert_eq!(test.app.model.profile().request(), 61_000);
-    test.click(70., 247.);
+    test.click(66., 225.);
     assert_eq!(test.app.model.profile().request(), 60_000);
     test.type_rate("59,94");
     assert_eq!(test.app.model.edit, "59,94");
@@ -288,12 +288,12 @@ fn dashboard_pointer_keyboard_and_persistence() {
     assert!(test.app.model.panel == Panel::Guide);
     test.key(Key::Escape, Modifiers::NONE);
     assert!(test.app.model.panel == Panel::Main);
-    test.click(724., 187.);
+    test.click(731., 169.);
     assert_eq!(test.app.model.profile().request(), 0);
     assert!(!test.app.model.orbit_gl());
-    test.click(603., 107.);
+    test.click(621., 98.);
     assert!(egui::Popup::is_any_open(&test.ctx));
-    test.click(650., 201.);
+    test.click(650., 180.);
     assert!(test.app.model.orbit_gl());
     assert!(test.app.model.demo.is_none());
     // Use our own test image only as PE input. Selecting it must never launch it.
@@ -366,7 +366,7 @@ fn settings_and_game_options_work_through_the_dashboard() {
     use crate::shell::Action;
     let dir = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
     let mut test = Harness::new(dir.path().to_owned());
-    test.click(290., 28.);
+    test.click(572., 28.);
     assert!(test.app.model.panel == Panel::Settings);
     test.key(Key::Escape, Modifiers::NONE);
     test.key(Key::Comma, Modifiers::CTRL);

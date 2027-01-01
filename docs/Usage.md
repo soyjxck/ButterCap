@@ -37,9 +37,9 @@ Open **Theme** in the title bar to switch between **Butter Yellow**, **Light** a
 
 ## Updates
 
-Open **Guide** or press **F1**. A complete Windows build checks for a newer stable [GitHub release](https://github.com/soyjxck/ButterCap/releases/latest) on startup. Turn off **Check on startup** for manual checks only. The preference lives in `ButterCap.updates`. The check contacts GitHub without uploading game profiles or frame data.
+Open **Guide** using the question mark in the title bar or press **F1**. A complete Windows build checks for a newer stable [GitHub release](https://github.com/soyjxck/ButterCap/releases/latest) on startup. Turn off **Check on startup** for manual checks only. The preference lives in `ButterCap.updates`. The check contacts GitHub without uploading game profiles or frame data.
 
-1. Choose **Check for updates** to check manually. If a newer version is available, the **Guide** button reads **Update**.
+1. Choose **Check for updates** to check manually. A green dot on the question mark indicates a newer version. Hover over the button to see **Update**.
 2. Select **Download update**. ButterCap checks the size and SHA-256 digest against GitHub’s release metadata, then verifies the ZIP's project signature with its built-in public key. Closing the app before installation discards the download.
 3. Close Orbit and connected games. Remove any installed ButterCap ReShade add-on first. If you installed a managed DXGI proxy, use **Remove proxy** in the original version before upgrading. See [removal and recovery](#troubleshooting-and-removal).
 4. Choose **Install & restart**. ButterCap closes and a helper replaces the files from the Windows ZIP, then reopens the app. The previous build stays in a `ButterCap-backup-…` folder. Profiles, theme preferences and CSV exports stay in the active folder. If an update stops partway through, the next startup checks the saved recovery record and restores the previous package when needed. Keep the backup and recovery record until that succeeds. The helper and downloaded ZIP remain in a `.buttercap-worker-…` folder.

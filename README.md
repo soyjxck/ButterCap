@@ -14,7 +14,10 @@
 
 [**Download for Windows x64**](https://github.com/soyjxck/ButterCap/releases/latest) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/ButterCap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
 
-<img src="docs/DirectX.png" width="690" alt="ButterCap measuring 30.0 FPS in the Direct3D 12 example, with frame times close to the 33.33 ms target">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/ButterCapDark.png">
+  <img src="docs/ButterCap.png" width="760" alt="ButterCap showing ten seconds of frame times in the Orbit demo, with a 117 FPS cap and an 8.55 ms target">
+</picture>
 
 </div>
 
