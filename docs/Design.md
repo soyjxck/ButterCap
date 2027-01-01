@@ -6,7 +6,8 @@ The Windows controller sends a rate and receives frame intervals from a particip
 
 | Rust package | Responsibility |
 | --- | --- |
-| `crates/app` | Native Windows desktop app using eframe and egui, with Win32 file pickers and an elapsed-time graph |
+| `crates/app` | Windows desktop and dialogs using the [GPUI fork](https://github.com/soyjxck/gpui/releases/tag/v0.3.0-hibiki.1) with the Direct3D 11 backend, DirectWrite text and an elapsed-time graph |
+| `crates/appearance` | Shared Butter Yellow, Dark and Light palettes, portable preference storage, Orbit notifications and startup error dialogs |
 | `crates/controller` | Exact rate parsing, portable profiles, game image inspection, launch requests and selected-process runtime hook loading |
 | `crates/limiter` | Deadline arithmetic, Windows waits, Rust SDK, presentation contexts and Godot callbacks |
 | `crates/ipc` | Client and host workers, Windows identity checks, binary protocol, samples and CSV |
@@ -19,7 +20,11 @@ The Windows controller sends a rate and receives frame intervals from a particip
 | `crates/native` | Rust DLL exposing four functions for languages with a C ABI |
 | `crates/orbit` | Direct3D 11 and OpenGL demo using the same DLLs as external hosts |
 | `crates/graphics-test` | Vulkan renderer and opt-in Direct3D and OpenGL renderers with independent clocks |
-| `xtask` | Serial builds, SDK and graphics checks, desktop verification, notices and ZIPs |
+| `xtask` | Windows builds, SDK and graphics checks, desktop verification, notices and ZIPs |
+
+## Desktop structure
+
+The GPUI view in `crates/app/src/ui.rs` owns focus, shortcuts and window updates. Its child modules draw the dashboard and edit the limit. Individual panels live in `dialogs/`, and `picker/` handles navigation, file operations and keyboard input. The controller owns the active profile, capture history and Orbit process. Only the optional Windows file dialog needs a native owner handle.
 
 ## Rate and timing
 

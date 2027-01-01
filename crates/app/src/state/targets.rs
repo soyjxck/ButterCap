@@ -7,7 +7,6 @@ use buttercap_ipc::{FrameSource, Session};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
 };
 
 #[derive(Clone)]
@@ -306,7 +305,7 @@ impl Controller {
             self.waiting_demo = false;
             self.pending_pid = None;
             if self.book.remember(&target.path) {
-                self.dirty = Some(Instant::now() + Duration::from_millis(400));
+                self.schedule_save();
             }
             self.use_target(target);
         }

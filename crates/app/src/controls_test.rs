@@ -1,352 +1,444 @@
-//! Drive the real egui widgets with an isolated input stream. This never
-//! moves the Windows cursor, types into other apps, or opens a game.
+//! Drive the desktop through GPUI's simulated window and DirectWrite. Input stays
+//! inside the test platform. Neither the Windows cursor nor a game is touched.
 use crate::{
     i18n::{self, tr},
     state::{Controller, Panel},
-    theme,
-    ui::Desktop,
+    theme::PRESETS,
+    ui::{Desktop, Layout},
 };
+use appearance::Theme;
 use buttercap_controller::{Book, LaunchMode, Profile};
-use eframe::egui::{self, Color32, Context, Event, Key, Modifiers, PointerButton, RawInput, pos2};
+use gpui::{
+    Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Role,
+    TestAppContext, VisualTestContext, WindowHandle, point, px, size,
+};
 use std::{
     fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
+    path::Path,
+    time::{Duration, Instant},
 };
 
+#[derive(Clone)]
+struct Control {
+    label: String,
+    value: String,
+    role: Role,
+    bounds: Bounds<Pixels>,
+    focused: bool,
+}
+
 struct Harness {
-    ctx: Context,
-    app: Desktop,
-    time: f64,
+    cx: VisualTestContext,
+    window: WindowHandle<Desktop>,
 }
+
+fn folder() -> tempfile::TempDir {
+    // Keep the fixture path long enough to exercise the abbreviated location.
+    tempfile::Builder::new()
+        .prefix("ButterCap-desktop-controller-test-")
+        .tempdir_in(std::env::current_exe().unwrap().parent().unwrap())
+        .unwrap()
+}
+
 impl Harness {
-    fn new(folder: PathBuf) -> Self {
-        let ctx = Context::default();
-        theme::configure(&ctx);
-        let logo = ctx.load_texture(
-            "test",
-            egui::ColorImage::filled([2, 2], Color32::GOLD),
-            Default::default(),
+    fn new(folder: &Path) -> Self {
+        let model = Controller::new(folder.to_owned()).unwrap();
+        let mut app = TestAppContext::builder()
+            .with_text_system(gpui_platform_windows::text_system().unwrap())
+            .build();
+        let window = app.open_window(size(px(794.), px(700.)), move |window, cx| {
+            Desktop::new(model, window, cx)
+        });
+        let cx = VisualTestContext::from_window(window.into(), &app);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked_with_frame();
+        Self { cx, window }
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&Desktop) -> R) -> R {
+        self.window
+            .read_with(&self.cx.cx, |this, _| f(this))
+            .unwrap()
+    }
+
+    fn change(&mut self, f: impl FnOnce(&mut Desktop)) {
+        self.window
+            .update(&mut self.cx.cx, |this, _, cx| {
+                f(this);
+                cx.notify();
+            })
+            .unwrap();
+        self.cx.run_until_parked_with_frame();
+    }
+
+    fn rate(&self) -> u32 {
+        self.read(|app| app.model.profile().request())
+    }
+
+    fn resize(&mut self, [w, h]: [f32; 2]) {
+        self.cx.simulate_resize(size(px(w), px(h)));
+        self.cx.run_until_parked_with_frame();
+    }
+
+    fn controls(&mut self) -> Vec<Control> {
+        self.cx.update(|window, cx| {
+            window.draw(cx);
+            let scale = window.scale_factor();
+            let tree = window
+                .last_a11y_tree_update()
+                .expect("GPUI accessibility tree");
+            tree.nodes
+                .iter()
+                .filter_map(|(id, node)| {
+                    let rect = node.bounds()?;
+                    let map = |n: f64| px(n as f32 / scale);
+                    Some(Control {
+                        label: node.label()?.to_owned(),
+                        value: node.value().unwrap_or_default().to_owned(),
+                        role: node.role(),
+                        focused: *id == tree.focus,
+                        bounds: Bounds::from_corners(
+                            point(map(rect.x0), map(rect.y0)),
+                            point(map(rect.x1), map(rect.y1)),
+                        ),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    // Modal controls come after the dashboard and may share its preset labels.
+    #[track_caller]
+    fn find<'a>(controls: &'a [Control], key: &str) -> &'a Control {
+        let name = tr(key);
+        let control = controls
+            .iter()
+            .rfind(|c| c.label == name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} missing {name:?} in {:?}",
+                    i18n::language(),
+                    controls.iter().map(|n| &n.label).collect::<Vec<_>>()
+                )
+            });
+        assert!(
+            control.bounds.size.width > px(0.) && control.bounds.size.height > px(0.),
+            "empty control {name}: {:?}",
+            control.bounds
         );
-        let app = Desktop::new(Controller::new(folder).unwrap(), logo);
-        let mut test = Self { ctx, app, time: 0. };
-        test.draw(vec![]);
-        test.draw(vec![]);
-        test
+        control
     }
-    fn draw(&mut self, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
-        self.time += 0.025;
-        let raw = RawInput {
-            screen_rect: Some(theme::rect(0., 0., 794., 700.)),
-            time: Some(self.time),
-            events,
-            focused: true,
-            ..Default::default()
-        };
-        let frame = self
-            .ctx
-            .run(raw, |ctx| self.app.draw(ctx, std::ptr::null_mut()));
-        assert!(!frame.shapes.is_empty());
-        frame.shapes
+
+    #[track_caller]
+    fn control(&mut self, key: &str) -> Control {
+        Self::find(&self.controls(), key).clone()
     }
-    fn dialog(&mut self, title: &str) -> Dialog {
-        // Allow egui to measure and centre the new modal before reading it.
-        self.draw(vec![]);
-        let mut shapes = self.draw(vec![]);
-        let bounds = self
-            .ctx
-            .memory(|memory| memory.area_rect(egui::Id::new("ButterCap dialog")).unwrap());
-        // A dashboard button behind the modal can share its translated title.
-        let start = shapes.iter().rposition(|item| {
-            matches!(&item.shape, egui::Shape::Text(text) if text.galley.text() == tr(title))
-        }).unwrap_or_else(|| panic!("{} missing {title}", i18n::language()));
-        let mut dialog = Dialog {
-            bounds,
-            shapes: shapes.split_off(start).into_iter(),
-        };
-        dialog.text(title);
-        dialog
+
+    fn key(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked_with_frame();
     }
-    fn click(&mut self, x: f32, y: f32) {
-        let pos = pos2(x, y);
-        self.draw(vec![Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            self.draw(vec![Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            }]);
-        }
-        self.draw(vec![]);
-    }
-    fn key(&mut self, key: Key, modifiers: Modifiers) {
-        for pressed in [true, false] {
-            self.draw(vec![Event::Key {
-                key,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers,
-            }]);
-        }
-    }
+
     fn type_rate(&mut self, text: &str) {
-        self.key(Key::L, Modifiers::CTRL);
-        self.draw(vec![Event::Text(text.into())]);
-    }
-}
-
-struct Dialog {
-    bounds: egui::Rect,
-    shapes: std::vec::IntoIter<egui::epaint::ClippedShape>,
-}
-
-impl Dialog {
-    // Walk in paint order so repeated labels (e.g. Edit limit in the
-    // guide and its shortcut row) refer to the right occurrence.
-    fn text(&mut self, key: &str) -> egui::Rect {
-        let code = i18n::language();
-        let label = tr(key);
-        for item in &mut self.shapes {
-            let egui::Shape::Text(text) = item.shape else {
-                continue;
-            };
-            // Arabic guide paragraphs contain explicit line breaks. Match the
-            // complete translation, including when setup appends it as a note.
-            if !text
-                .galley
-                .text()
-                .strip_suffix(label)
-                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('\n'))
-            {
-                continue;
-            }
-            let ink = text.visual_bounding_rect();
-            // Allow for glyph bearings and pixel rounding across system fonts.
-            let visible = self.bounds.intersect(item.clip_rect).expand(2.);
-            assert!(
-                ink.is_positive() && visible.contains_rect(ink) && !text.galley.elided,
-                "{code} clipped {key} at {ink:?} inside {visible:?}"
-            );
-            return ink;
-        }
-        panic!("{code} missing {key} in the dialog");
+        self.key("ctrl-l");
+        assert!(
+            self.window
+                .update(&mut self.cx.cx, |this, window, _| this
+                    .edit_focus
+                    .is_focused(window))
+                .unwrap()
+        );
+        self.cx.simulate_input(text);
+        self.cx.run_until_parked_with_frame();
     }
 
-    fn rows(&mut self, keys: &[&str]) -> f32 {
-        let mut bottom = self.bounds.top();
-        for key in keys {
-            let row = self.text(key);
+    #[track_caller]
+    fn click(&mut self, name: &str) {
+        let control = self.control(name);
+        self.click_at(control.bounds.center());
+    }
+
+    fn click_at(&mut self, position: Point<Pixels>) {
+        self.cx
+            .simulate_mouse_move(position, None, Modifiers::default());
+        self.cx.simulate_click(position, Modifiers::default());
+        self.cx.run_until_parked_with_frame();
+    }
+
+    fn dialog(&mut self, title: &str) -> Bounds<Pixels> {
+        let controls = self.controls();
+        let dialog = Self::find(&controls, title);
+        assert_eq!(dialog.role, Role::Dialog);
+        let close = Self::find(&controls, "Close panel");
+        assert!(close.bounds.is_contained_within(&dialog.bounds));
+        dialog.bounds
+    }
+
+    fn row(&mut self, bounds: Bounds<Pixels>, labels: &[&str]) {
+        let controls = self.controls();
+        let mut right = bounds.left();
+        for &label in labels {
+            let cell = Self::find(&controls, label).bounds;
             assert!(
-                row.top() >= bottom - 1.,
-                "{} {key} at {row:?} overlaps the previous row ending at {bottom}",
+                cell.is_contained_within(&bounds.dilate(px(1.))) && cell.left() >= right - px(1.),
+                "{} {label:?} at {cell:?} overlaps a previous control or exceeds {bounds:?}",
                 i18n::language()
             );
-            bottom = row.bottom();
+            right = cell.right();
         }
-        bottom
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.cx.quit();
+        self.cx.run_until_parked();
+        i18n::set("en");
     }
 }
 
 #[test]
 #[ignore = "Uses the local ButterCap endpoint"]
-fn translated_dialogs_keep_help_and_controls_visible() {
-    let dir = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
-    let mut test = Harness::new(dir.path().to_owned());
+fn frozen_frames_are_reachable_from_the_keyboard() {
+    use buttercap_ipc::{Client, FrameSource};
+
+    let dir = folder();
+    let mut test = Harness::new(dir.path());
+    test.change(|app| app.model.settings.follow = true);
+    let client = Client::new(60_000, FrameSource::Direct3D11Dll).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while test.read(|app| app.model.frames.samples.len()) < 4 {
+        assert!(Instant::now() < deadline, "missing test frames");
+        if let Some(rate) = client.request() {
+            client.report(rate, 16_667, 5_000);
+        }
+        test.change(|app| {
+            app.model.tick(false, false);
+        });
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    for _ in 0..40 {
+        test.key("tab");
+        if test.control("Freeze graph").focused {
+            break;
+        }
+    }
+    assert!(test.control("Freeze graph").focused);
+    test.key("enter");
+    assert!(test.read(|app| app.model.frozen()));
+    assert!(test.control("Resume graph").focused, "Resume lost focus");
+
+    let count = test.read(|app| app.model.frames.samples.len());
+    test.key("tab tab tab");
+    assert!(
+        test.controls()
+            .iter()
+            .any(|c| c.focused && c.label.contains(tr("Longest"))),
+        "Tab should reveal the longest frame"
+    );
+    test.key("tab");
+    let slider = test.control("Frame times");
+    assert_eq!(slider.role, Role::Slider);
+    assert!(slider.focused);
+    for (key, index) in [
+        ("left", count - 1),
+        ("home", 1),
+        ("right", 2),
+        ("end", count),
+    ] {
+        test.key(key);
+        let slider = test.control("Frame times");
+        let expected = format!("{index} / {count} ");
+        assert!(
+            slider.value.starts_with(&expected),
+            "missing {expected} after {key}: {}",
+            slider.value
+        );
+    }
+    let mut expected = Vec::new();
+    test.read(|app| app.model.write_csv(&mut expected)).unwrap();
+    test.click("Export CSV");
+    assert_eq!(test.control("Export CSV").role, Role::Dialog);
+    test.key("escape");
+    assert!(test.read(|app| app.model.picker.is_none()));
+    test.key("ctrl-s");
+    assert_eq!(test.control("Export CSV").role, Role::Dialog);
+    test.cx.simulate_input("frozen.csv");
+    test.key("enter");
+    assert!(test.read(|app| app.model.picker.is_none()));
+    assert_eq!(fs::read(dir.path().join("frozen.csv")).unwrap(), expected);
+
+    test.click("Resume graph");
+    assert!(!test.read(|app| app.model.frozen()));
+    test.click("Clear history");
+    assert!(test.read(|app| app.model.frames.samples.is_empty()));
+}
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
+fn translated_dialogs_keep_controls_visible() {
+    let dir = folder();
+    let mut test = Harness::new(dir.path());
     let game = dir.path().join("Game.exe");
     fs::copy(std::env::current_exe().unwrap(), &game).unwrap();
-    test.app.model.add_game(&game);
+    test.change(|app| app.model.add_game(&game));
+    test.resize(crate::MIN_SIZE);
     assert!(i18n::LANGUAGES.len() >= 32);
     for &(code, _) in i18n::LANGUAGES.iter() {
-        test.app.model.settings.language = code.into();
-        i18n::set(code);
-        theme::configure(&test.ctx);
-        test.app.model.setup_game();
-        // Both modes have a two-part help paragraph. Its full bounds must
-        // clear the limit summary, even when either part wraps.
-        for (mode, note, hint) in [
-            (
-                LaunchMode::DxgiInjection,
-                "Use only trusted offline games that allow in-process hooks and have no anti-cheat.",
-                "For a custom rate, edit the number on the dashboard.",
-            ),
-            (
-                LaunchMode::GodotLimit,
-                "Changes apply at launch only. No live control or frame data.",
-                "Choose a limit for the next launch.",
-            ),
-        ] {
-            test.app.model.choose_mode(mode);
-            test.dialog("Game setup").rows(&[
-                note,
-                &format!("{}   ·   {}", tr("Frame limit"), tr("Off")),
-                "Use only in permitted offline games without anti-cheat.",
-                hint,
-                "Advanced",
-            ]);
-        }
-
-        test.app.model.panel = Panel::Guide;
-        let mut guide = test.dialog("Using ButterCap");
-        let bottom = guide.rows(&[
-            "Running games",
-            "Choose Attach, then an offline game. ButterCap applies its saved limit. Detach affects only this session.",
-            "Edit limit",
-            "When Live, pick a preset or enter 10–1000 FPS with up to 3 decimals. Turn the limit off or close ButterCap to remove it.",
-            "Frame times",
-            "Use the demo arrow to pick Direct3D 11 or OpenGL. Space pauses Orbit. Esc exits. Freeze the graph and hover to see CPU and wait times.",
-        ]);
-        let mut right = guide.bounds.left();
-        for (key, action) in [
-            ("Ctrl+R", "Attach"),
-            ("Ctrl+O", "Add game"),
-            ("Ctrl+L", "Edit limit"),
-            ("Ctrl+S", "Export CSV"),
-        ] {
-            let cap = guide.text(key);
-            let label = guide.text(action);
-            assert!(
-                cap.top() >= bottom - 1. && label.top() >= cap.bottom() - 1.,
-                "{code} {key} overlaps guide text"
+        test.change(|app| {
+            app.model.settings.language = code.into();
+            i18n::set(code);
+            app.model.setup_game();
+        });
+        for mode in [LaunchMode::DxgiInjection, LaunchMode::GodotLimit] {
+            test.change(|app| app.model.choose_mode(mode));
+            let rect = test.dialog("Game setup");
+            test.row(
+                rect,
+                &[
+                    "Live Vulkan",
+                    "Runtime hook",
+                    "DXGI proxy",
+                    "DX / OpenGL",
+                    "Game option",
+                ],
             );
-            assert!(
-                label.left() >= right - 1.,
-                "{code} {key} overlaps the previous shortcut"
-            );
-            right = label.right();
+            assert!(test.control("Advanced").bounds.is_contained_within(&rect));
         }
-
-        test.app.model.open_options();
-        let mut options = test.dialog("Game options");
-        let auto = options.text("Auto");
-        let double = options.text("2×");
-        assert!(!auto.intersects(double), "{code} overlapping multipliers");
-        test.click(auto.center().x, auto.center().y);
-        assert!(test.app.model.auto_generation(), "{code} Auto");
-        let mut options = test.dialog("Game options");
-        let double = options.text("2×").center();
-        options.rows(&[
-            "Automatically use 2× when the NVIDIA profile enables Smooth Motion for this renderer.",
-            "Match the game's output multiplier. SDK reports take priority. Graph and CSV show base frames.",
-            "Create game shortcut",
-            "Start this saved profile from a shortcut with its selected launch mode.",
-        ]);
-        test.click(double.x, double.y);
-        assert!(!test.app.model.auto_generation(), "{code} manual mode");
-        assert_eq!(test.app.model.manual_multiplier(), 2, "{code}");
-        assert!(!test.app.model.running());
+        test.change(|app| app.model.panel = Panel::Guide);
+        let guide = test.dialog("Using ButterCap");
+        test.row(
+            guide,
+            &["Check on startup", "Release notes", "Check for updates"],
+        );
+        test.change(|app| app.model.open_options());
+        let rect = test.dialog("Game options");
+        test.row(
+            rect,
+            &["Auto", "Off", "2×", "3×", "4×", "5×", "6×", "7×", "8×"],
+        );
+        test.click("Auto");
+        assert!(test.read(|app| app.model.auto_generation()), "{code} Auto");
+        test.click("2×");
+        assert!(
+            !test.read(|app| app.model.auto_generation()),
+            "{code} manual mode"
+        );
+        assert_eq!(test.read(|app| app.model.manual_multiplier()), 2, "{code}");
+        assert!(!test.read(|app| app.model.running()));
     }
-    i18n::set("en");
 }
 
 #[test]
 #[ignore = "Uses the local ButterCap endpoint. Run cargo xtask test with the desktop closed."]
 fn dashboard_pointer_keyboard_and_persistence() {
-    let folder = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("cases")
-        .join(format!(
-            "dashboard-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-    fs::create_dir_all(&folder).unwrap();
-    let mut test = Harness::new(folder.clone());
-    assert_eq!(test.app.model.profile().request(), 117_000);
-    test.click(92., 676.);
-    assert!(test.app.model.panel == Panel::Main);
-    test.click(92., 676.);
-    assert!(test.app.model.panel == Panel::Running);
-    test.key(Key::Escape, Modifiers::NONE);
-    assert!(test.app.model.panel == Panel::Main);
-    test.time += 0.5;
-    test.click(731., 169.);
-    assert_eq!(test.app.model.profile().request(), 0);
-    test.click(411., 225.);
-    assert_eq!(test.app.model.profile().request(), 60_000);
-    test.click(253., 225.);
-    assert_eq!(test.app.model.profile().request(), 61_000);
-    test.click(66., 225.);
-    assert_eq!(test.app.model.profile().request(), 60_000);
+    let dir = folder();
+    let mut test = Harness::new(dir.path());
+    assert_eq!(test.rate(), 117_000);
+
+    // A single click on the time axis leaves the dashboard alone. Send both
+    // halves of a second click with the platform's double-click count.
+    let position = point(px(502.), px(676.));
+    test.click_at(position);
+    assert!(test.read(|app| app.model.panel == Panel::Main));
+    test.cx.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    test.cx.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    assert!(test.read(|app| app.model.panel == Panel::Running));
+    test.key("escape");
+    assert!(test.read(|app| app.model.panel == Panel::Main));
+
+    test.click("Toggle limit");
+    assert_eq!(test.rate(), 0);
+    test.click("60");
+    assert_eq!(test.rate(), 60_000);
+    test.click("Increase FPS");
+    assert_eq!(test.rate(), 61_000);
+    test.click("Decrease FPS");
+    assert_eq!(test.rate(), 60_000);
     test.type_rate("59,94");
-    assert_eq!(test.app.model.edit, "59,94");
-    test.key(Key::Enter, Modifiers::NONE);
-    assert_eq!(test.app.model.profile().request(), 59_940);
+    assert_eq!(test.read(|app| app.model.edit.clone()), "59.94");
+    test.key("enter");
+    assert_eq!(test.rate(), 59_940);
     test.type_rate("144");
-    test.key(Key::Escape, Modifiers::NONE);
-    assert_eq!(test.app.model.profile().request(), 59_940);
-    assert_eq!(test.app.model.edit, "59.94");
+    test.key("escape");
+    assert_eq!(test.rate(), 59_940);
+    assert_eq!(test.read(|app| app.model.edit.clone()), "59.94");
     test.type_rate("1000.001");
-    test.key(Key::Enter, Modifiers::NONE);
-    assert_eq!(test.app.model.profile().request(), 59_940);
-    test.key(Key::F1, Modifiers::NONE);
-    assert!(test.app.model.panel == Panel::Guide);
-    test.key(Key::Escape, Modifiers::NONE);
-    assert!(test.app.model.panel == Panel::Main);
-    test.click(731., 169.);
-    assert_eq!(test.app.model.profile().request(), 0);
-    assert!(!test.app.model.orbit_gl());
-    test.click(621., 98.);
-    assert!(egui::Popup::is_any_open(&test.ctx));
-    test.click(650., 180.);
-    assert!(test.app.model.orbit_gl());
-    assert!(test.app.model.demo.is_none());
-    // Use our own test image only as PE input. Selecting it must never launch it.
-    let fixture = folder.join("LocalGame.exe");
+    test.key("enter");
+    assert_eq!(test.rate(), 59_940);
+    test.key("f1");
+    test.dialog("Using ButterCap");
+    test.key("escape");
+    assert!(test.read(|app| app.model.panel == Panel::Main));
+    test.click("Toggle limit");
+    assert_eq!(test.rate(), 0);
+    assert!(!test.read(|app| app.model.orbit_gl()));
+    test.click("Demo renderer");
+    assert!(test.read(|app| app.menu.is_some()));
+    test.click("OpenGL");
+    assert!(test.read(|app| app.model.orbit_gl() && app.model.demo.is_none()));
+
+    // Use our test image as a local PE fixture. Never press Launch.
+    let fixture = dir.path().join("LocalGame.exe");
     fs::copy(std::env::current_exe().unwrap(), &fixture).unwrap();
-    test.app.model.add_game(&fixture);
-    let summary = test.app.model.active.location();
+    test.key("ctrl-o");
+    assert_eq!(test.control("Add game").role, Role::Dialog);
+    test.cx.simulate_input(fixture.to_str().unwrap());
+    test.key("enter");
+    assert!(test.read(|app| app.model.picker.is_none()));
+    let summary = test.read(|app| app.model.active.location());
     assert!(summary.ends_with("LocalGame.exe") && summary.contains('…'));
-    test.draw(vec![]);
-    assert!(test.app.model.panel == Panel::Setup);
-    test.draw(vec![]);
-    assert!(!test.app.model.running());
-    assert_eq!(test.app.model.mode(), LaunchMode::Vulkan);
-    // Within the game dialog, switch methods without ever pressing Launch.
-    // The isolated test folder deliberately omits the Vulkan package.
-    test.click(500., 235.);
-    assert_eq!(test.app.model.mode(), LaunchMode::Integrated);
-    assert!(test.app.model.setup_error.is_none());
-    assert!(!test.app.model.running());
-    test.click(600., 235.);
-    assert_eq!(test.app.model.mode(), LaunchMode::GodotLimit);
-    assert!(test.app.model.setup_error.is_none());
-    test.click(246., 421.);
-    assert_eq!(test.app.model.profile().request(), 30_000);
-    test.click(615., 421.);
-    assert_eq!(test.app.model.profile().request(), 144_000);
-    test.click(529., 281.);
-    assert_eq!(test.app.model.mode(), LaunchMode::UnrealLimit);
-    test.click(190., 235.);
-    assert_eq!(test.app.model.mode(), LaunchMode::UnrealVulkan);
-    test.click(326., 281.);
-    assert_eq!(test.app.model.mode(), LaunchMode::UnityVulkan);
-    assert!(test.app.model.setup_error.is_some());
-    test.click(470., 421.);
-    assert_eq!(test.app.model.profile().request(), 117_000);
-    test.click(194., 421.);
-    assert_eq!(test.app.model.profile().request(), 0);
-    assert!(!test.app.model.running());
-    test.key(Key::Escape, Modifiers::NONE);
-    assert!(test.app.model.panel == Panel::Main);
-    assert!(test.app.model.launch_game().is_none());
-    assert_eq!(test.app.model.profile().request(), 0);
-    assert_eq!(test.app.model.edit, "117");
+    test.dialog("Game setup");
+    assert!(!test.read(|app| app.model.running()));
+    assert_eq!(test.read(|app| app.model.mode()), LaunchMode::Vulkan);
+    test.click("DX / OpenGL");
+    assert_eq!(test.read(|app| app.model.mode()), LaunchMode::Integrated);
+    assert!(test.read(|app| app.model.setup_error.is_none()));
+    test.click("Game option");
+    assert_eq!(test.read(|app| app.model.mode()), LaunchMode::GodotLimit);
+    assert!(test.read(|app| app.model.setup_error.is_none()));
+    test.click("30");
+    assert_eq!(test.rate(), 30_000);
+    test.click("144");
+    assert_eq!(test.rate(), 144_000);
+    test.click("Unreal Engine");
+    assert_eq!(test.read(|app| app.model.mode()), LaunchMode::UnrealLimit);
+    test.click("Live Vulkan");
+    assert_eq!(test.read(|app| app.model.mode()), LaunchMode::UnrealVulkan);
+    test.click("Unity");
+    assert_eq!(test.read(|app| app.model.mode()), LaunchMode::UnityVulkan);
+    // The fixture directory deliberately has no Vulkan package.
+    assert!(test.read(|app| app.model.setup_error.is_some()));
+    test.click("117");
+    assert_eq!(test.rate(), 117_000);
+    test.click("Off");
+    assert_eq!(test.rate(), 0);
+    assert!(!test.read(|app| app.model.running()));
+    test.key("escape");
+    assert!(test.read(|app| app.model.panel == Panel::Main));
+    assert_eq!(test.read(|app| app.model.edit.clone()), "117");
     test.type_rate("117");
-    test.key(Key::Enter, Modifiers::NONE);
-    assert_eq!(test.app.model.profile().request(), 117_000);
-    test.click(175., 107.);
-    assert!(egui::Popup::is_any_open(&test.ctx));
-    test.click(163., 170.);
-    assert!(test.app.model.active.demo);
-    assert_eq!(test.app.model.profile().request(), 0);
+    test.key("enter");
+    assert_eq!(test.rate(), 117_000);
+    test.click("Game profiles");
+    assert!(test.read(|app| app.menu.is_some()));
+    test.click("Orbit demo");
+    assert!(test.read(|app| app.model.active.demo));
+    assert_eq!(test.rate(), 0);
+
     drop(test);
-    let saved = Book::open(&folder);
+    let saved = Book::open(dir.path());
     assert!(saved.orbit_gl());
     assert_eq!(saved.launch_mode(&fixture), LaunchMode::UnityVulkan);
     assert_eq!(saved.get(&fixture).request(), 117_000);
@@ -364,44 +456,122 @@ fn dashboard_pointer_keyboard_and_persistence() {
 #[ignore = "Uses the local ButterCap endpoint"]
 fn settings_and_game_options_work_through_the_dashboard() {
     use crate::shell::Action;
-    let dir = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
-    let mut test = Harness::new(dir.path().to_owned());
-    test.click(572., 28.);
-    assert!(test.app.model.panel == Panel::Settings);
-    test.key(Key::Escape, Modifiers::NONE);
-    test.key(Key::Comma, Modifiers::CTRL);
-    assert!(test.app.model.panel == Panel::Settings);
-    test.key(Key::Escape, Modifiers::NONE);
-    test.app.apply_action(Action::TogglePin);
+    let dir = folder();
+    let mut test = Harness::new(dir.path());
+    test.click("Settings");
+    test.dialog("Settings");
+    test.click("Always on top");
     assert!(crate::settings::Settings::read(dir.path()).unwrap().topmost);
-    test.app.apply_action(Action::ToggleLimit);
-    assert_eq!(test.app.model.profile().request(), 0);
-    test.app.apply_action(Action::Step(-1000));
-    assert_eq!(test.app.model.profile().request(), 116_000);
+    test.click("Always on top");
+    test.key("escape");
+    test.key("ctrl-,");
+    test.dialog("Settings");
+    test.click("Language · English");
+    assert!(test.read(|app| app.language_open));
+    test.click(i18n::name("de"));
+    assert_eq!(i18n::language(), "de");
+    assert_eq!(
+        crate::settings::Settings::read(dir.path())
+            .unwrap()
+            .language,
+        "de"
+    );
+    test.click(&format!("{} · {}", tr("Language"), i18n::name("de")));
+    test.click("English");
+    assert_eq!(i18n::language(), "en");
+    test.key("escape");
+
+    test.change(|app| app.apply_action(Action::TogglePin));
+    assert!(crate::settings::Settings::read(dir.path()).unwrap().topmost);
+    test.change(|app| app.apply_action(Action::ToggleLimit));
+    assert_eq!(test.rate(), 0);
+    test.change(|app| app.apply_action(Action::Step(-1000)));
+    assert_eq!(test.rate(), 116_000);
     let game = dir.path().join("Game.exe");
     fs::copy(std::env::current_exe().unwrap(), &game).unwrap();
-    test.app.model.add_game(&game);
-    test.draw(vec![]);
-    test.draw(vec![]);
-    test.click(280., 576.);
-    assert!(test.app.model.panel == Panel::Options);
-    assert!(!test.app.model.auto_generation());
-    let auto = test.dialog("Game options").text("Auto").center();
-    test.click(auto.x, auto.y);
-    assert!(test.app.model.auto_generation());
+    test.change(|app| app.model.add_game(&game));
+    test.click("Advanced");
+    test.dialog("Game options");
+    assert!(!test.read(|app| app.model.auto_generation()));
+    test.click("Auto");
+    assert!(test.read(|app| app.model.auto_generation()));
     let saved = Book::open(dir.path());
     assert!(saved.auto_frame_generation(&game));
     assert_eq!(saved.multiplier(&game), 1);
-    let double = test.dialog("Game options").text("2×").center();
-    test.click(double.x, double.y);
-    assert!(!test.app.model.auto_generation());
+    test.click("2×");
+    assert!(!test.read(|app| app.model.auto_generation()));
     let saved = Book::open(dir.path());
     assert!(!saved.auto_frame_generation(&game));
     assert_eq!(saved.multiplier(&game), 2);
-    assert!(!test.app.model.running());
-    test.click(593., 576.);
-    assert!(test.app.model.panel == Panel::Setup);
-    test.key(Key::Escape, Modifiers::NONE);
-    test.app.apply_action(Action::NextTarget(1));
-    assert!(test.app.model.active.demo);
+    assert!(!test.read(|app| app.model.running()));
+    test.click("Back");
+    assert!(test.read(|app| app.model.panel == Panel::Setup));
+    test.key("escape");
+    test.change(|app| app.apply_action(Action::NextTarget(1)));
+    assert!(test.read(|app| app.model.active.demo));
+}
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
+fn profile_chevron_attach_badge_and_saved_theme_are_clickable() {
+    let dir = folder();
+    let mut test = Harness::new(dir.path());
+    test.resize(crate::WINDOW_SIZE);
+    test.click("Game profiles, Orbit demo");
+    assert!(test.read(|app| app.menu.is_some()));
+    test.key("escape");
+    test.click("Game profiles");
+    assert!(test.read(|app| app.menu.is_some()));
+    test.key("escape");
+    assert!(test.read(|app| app.menu.is_none()));
+
+    for (size, theme) in [
+        (crate::WINDOW_SIZE, Theme::Dark),
+        (crate::MIN_SIZE, Theme::Light),
+        (crate::MIN_SIZE, Theme::ButterYellow),
+    ] {
+        test.resize(size);
+        test.click("Theme");
+        assert!(test.read(|app| app.menu.is_some()));
+        test.click(theme.name());
+        assert_eq!(test.read(|app| app.model.theme), theme);
+        assert_eq!(Theme::load(dir.path()), theme);
+    }
+    test.change(|app| app.model.running_games = vec![crate::running::Row::Target(0)]);
+    test.click("Attach");
+    assert!(test.read(|app| app.model.panel == Panel::Running));
+}
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
+fn dashboard_scales_without_overlapping_input_or_presets() {
+    let dir = folder();
+    let mut test = Harness::new(dir.path());
+    for size in [
+        crate::MIN_SIZE,
+        [794., 700.],
+        crate::WINDOW_SIZE,
+        [1585., 992.],
+    ] {
+        test.resize(size);
+        let layout = Layout::new(size[0], size[1]);
+        assert!(layout.dial_x + layout.dial_size + 16. <= layout.x);
+        let controls = Bounds::new(
+            point(px(layout.x), px(layout.y)),
+            gpui::size(px(layout.w), px(layout.h)),
+        );
+        for rate in [10_000, 59_940, 117_000, 999_999, 1_000_000] {
+            test.change(|app| app.model.rate(rate));
+            assert_eq!(
+                test.read(|app| app.model.edit.clone()),
+                buttercap_controller::format_rate(rate)
+            );
+            test.row(controls, &["Frame rate", "Decrease FPS", "Increase FPS"]);
+            test.row(controls, &["30", "60", "90", "117", "120", "144"]);
+        }
+        for rate in PRESETS {
+            test.click(&rate.to_string());
+            assert_eq!(test.rate(), rate * 1000);
+        }
+    }
 }

@@ -7,6 +7,7 @@
 *.pdb
 profiles.json
 profiles.json.*.tmp
+ButterCap.settings.json
 ButterCap.theme
 ButterCap.theme.*.tmp
 ButterCap.updates

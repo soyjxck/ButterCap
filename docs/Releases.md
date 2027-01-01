@@ -6,8 +6,8 @@ The private key is the non-exportable Windows CNG key `ButterCap.Release.v1` in 
 
 ## Prepare a release
 
-1. Review the changes and version, then push a tag matching the workspace version, such as `v0.6.0`. The release workflow builds the Windows, Godot and source archives and creates a **draft** release with SHA-256 checksums.
-2. Review the draft, its source commit and Windows ZIP. Include the [release notes and upgrade instructions](ReleaseNotes.md) for the matching version in the draft. Download the ZIP from the draft to a trusted Windows machine that holds the ButterCap key. The commands below use a project-local release directory.
+1. Review the changes and version, then push a tag matching the workspace version, such as `v0.6.0`. The release workflow builds the Windows, Godot and source archives and creates a **draft** release with SHA-256 checksums and the [release notes](ReleaseNotes.md) from that tag.
+2. Review the draft, its source commit and Windows ZIP. Check that the draft’s version and upgrade instructions match the tag. Download the ZIP from the draft to a trusted Windows machine that holds the ButterCap key. The commands below use a project-local release directory.
 
 ```powershell
 New-Item -ItemType Directory -Force artifacts/release-review | Out-Null

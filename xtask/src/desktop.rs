@@ -9,6 +9,65 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// The Windows backend imports TaskDialogIndirect. Verify the embedded
+/// manifest with the Windows loader before starting any desktop test.
+/// Missing comctl32 v6 otherwise triggers a system dialog before main().
+pub fn check_controls(exe: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::{
+        Win32::{
+            Foundation::INVALID_HANDLE_VALUE,
+            System::{
+                ApplicationInstallationAndServicing::*,
+                SystemServices::ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION,
+                WindowsProgramming::ACTCTX_FLAG_RESOURCE_NAME_VALID,
+            },
+        },
+        w,
+    };
+    let source: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let manifest = ACTCTXW {
+        cbSize: size_of::<ACTCTXW>() as u32,
+        dwFlags: ACTCTX_FLAG_RESOURCE_NAME_VALID,
+        lpSource: source.as_ptr(),
+        lpResourceName: 1usize as _,
+        ..Default::default()
+    };
+    let mut data = ACTCTX_SECTION_KEYED_DATA {
+        cbSize: size_of::<ACTCTX_SECTION_KEYED_DATA>() as u32,
+        ..Default::default()
+    };
+    let mut cookie = 0;
+    // SAFETY: The EXE path is NUL-terminated. Windows reads only the manifest
+    // resource. Activate and deactivate on this thread, then release the handle.
+    let redirected = unsafe {
+        let context = CreateActCtxW(&manifest);
+        if context == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error()).context("Reading desktop manifest");
+        }
+        let active = ActivateActCtx(context, &mut cookie) != 0;
+        let found = active
+            && FindActCtxSectionStringW(
+                0,
+                std::ptr::null(),
+                ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION,
+                w!("comctl32.dll"),
+                &mut data,
+            ) != 0;
+        if active {
+            DeactivateActCtx(0, cookie);
+        }
+        ReleaseActCtx(context);
+        found
+    };
+    ensure!(
+        redirected,
+        "{} must activate Microsoft.Windows.Common-Controls v6 before GPUI can start",
+        exe.display()
+    );
+    Ok(())
+}
+
 pub fn run(root: &Path) -> Result<()> {
     let verification = root.join("artifacts/verification");
     fs::create_dir_all(&verification)?;
@@ -63,6 +122,8 @@ pub fn run(root: &Path) -> Result<()> {
     }
     // Keep the default Cargo output free of automation, including on test failure.
     cargo(root, "build", X64, &["-p", "buttercap-app"])?;
+    check_controls(&dir.join("ButterCap.exe"))?;
+    check_controls(&bin.join("ButterCap.exe"))?;
     let mut instance = Command::new(dir.join("ButterCap.exe"))
         .arg("--verify")
         .current_dir(&dir)

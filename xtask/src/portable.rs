@@ -158,6 +158,7 @@ fn shortcut(root: &Path, dir: &Path) -> Result<()> {
 }
 
 fn smoke(dir: &Path) -> Result<()> {
+    crate::desktop::check_controls(&dir.join("ButterCap.exe"))?;
     let mut app = Command::new(dir.join("ButterCap.exe"))
         .current_dir(dir)
         .env("TEMP", dir)

@@ -1,6 +1,6 @@
 # ButterCap v0.6.0
 
-The redesigned dashboard puts the selected game, FPS presets and frame times in one view. A dashed line marks your target so you can see when a frame takes longer than expected. Freeze the graph to inspect a hitch while the limiter keeps running.
+Choose **Butter Yellow**, **Dark** or **Light** from the new dashboard. Switch games from **Game profiles**, edit the large FPS number or choose a preset. Menus, dialogs, the file browser, tray commands and both Orbit renderers follow your theme. The Orbit dial moves as frames arrive. A dashed line marks your target so you can see when a frame takes longer than expected. Freeze the graph to inspect a hitch while the limiter keeps running.
 
 ## What’s new
 

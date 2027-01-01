@@ -17,6 +17,8 @@ jobs:
   release:
     needs: checks
     runs-on: windows-latest
+    env:
+      CARGO_BUILD_JOBS: "3"
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,11 +67,11 @@ jobs:
             choco install gh --yes --no-progress
           }
 
-      - name: Publish release assets
+      - name: Create release draft for signing
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $assets = @(Get-ChildItem artifacts -File -Filter "ButterCap-*.zip" | Sort-Object Name | ForEach-Object FullName)
           $assets += Join-Path (Get-Location) "artifacts/SHA256SUMS.txt"
-          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft --title "ButterCap $env:GITHUB_REF_NAME" --generate-notes
+          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft --title "ButterCap $env:GITHUB_REF_NAME" --notes-file docs/ReleaseNotes.md

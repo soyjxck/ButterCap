@@ -26,7 +26,6 @@ fn cargo(root: &Path, action: &str, target: &str, extra: &[&str]) -> Result<()> 
     let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command
         .current_dir(root)
-        .env("CARGO_BUILD_JOBS", "1")
         .env("RAYON_NUM_THREADS", "1")
         .env("RUST_TEST_THREADS", "1")
         .args([action, "--locked", "--release", "--target", target])

@@ -2,8 +2,10 @@
 #![allow(non_snake_case)]
 
 mod chart;
+mod dial;
 mod dialogs;
 mod i18n;
+mod picker;
 mod platform;
 mod running;
 mod settings;
@@ -13,15 +15,16 @@ mod smooth_motion;
 mod state;
 mod steam;
 mod theme;
+mod toolbar;
 mod ui;
 mod updates;
 #[cfg(feature = "verification")]
 mod verification;
 
-use eframe::egui;
-use std::sync::Arc;
+use gpui::{prelude::*, *};
 
-const ICON: &[u8] = include_bytes!("../../../assets/ButterCap.ico");
+const WINDOW_SIZE: [f32; 2] = [1080., 675.];
+const MIN_SIZE: [f32; 2] = [684., 598.];
 
 fn main() {
     let mut args = std::env::args_os();
@@ -56,48 +59,45 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    let icon = image::load_from_memory_with_format(ICON, image::ImageFormat::Ico)?.into_rgba8();
-    let icon = Arc::new(egui::IconData {
-        width: icon.width(),
-        height: icon.height(),
-        rgba: icon.into_raw(),
-    });
-    let viewport = egui::ViewportBuilder::default()
-        .with_active(std::env::args_os().nth(1).as_deref() != Some("--tray".as_ref()))
-        .with_title("ButterCap")
-        .with_icon(icon.clone())
-        .with_inner_size([794., 700.])
-        .with_min_inner_size([684., 598.])
-        .with_decorations(false)
-        .with_resizable(true)
-        .with_drag_and_drop(true);
-    let options = eframe::NativeOptions {
-        viewport,
-        centered: true,
-        persist_window: false,
-        ..Default::default()
-    };
     updates::recover(&dir)?;
     let mut controller = state::Controller::new(dir)?;
     if let Some(id) = play {
         controller.play_shortcut(&id)?;
     }
-    eframe::run_native(
-        "ButterCap",
-        options,
-        Box::new(move |cc| {
-            let ctx = &cc.egui_ctx;
-            theme::configure(ctx);
-            controller.theme.apply(ctx);
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [icon.width as usize, icon.height as usize],
-                &icon.rgba,
-            );
-            Ok(Box::new(ui::Desktop::new(
-                controller,
-                ctx.load_texture("ButterCap", image, egui::TextureOptions::LINEAR),
-            )))
-        }),
-    )?;
+    let tray = std::env::args_os().nth(1).as_deref() == Some("--tray".as_ref());
+    let platform = gpui_platform_windows::WindowsPlatform::new(false)?;
+    Application::with_platform(std::rc::Rc::new(platform)).run(move |cx| {
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(WINDOW_SIZE[0]), px(WINDOW_SIZE[1])), cx);
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(MIN_SIZE[0]), px(MIN_SIZE[1]))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("ButterCap".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                app_owns_titlebar_drag: true,
+                focus: !tray,
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| ui::Desktop::new(controller, window, cx)),
+        );
+        cx.spawn(async move |cx| {
+            if let Err(err) = opening.await {
+                platform::alert(&format!("ButterCap couldn’t open its window.\n\n{err:#}"));
+                cx.update(|cx| cx.quit());
+            } else if !tray {
+                cx.update(|cx| cx.activate(true));
+            }
+        })
+        .detach();
+    });
     Ok(())
 }

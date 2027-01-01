@@ -1,13 +1,23 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
-default-members = ["crates/app", "crates/orbit", "crates/vulkan", "crates/directx", "crates/opengl", "crates/dxgi-proxy", "crates/native", "crates/ipc", "crates/limiter"]
+default-members = [
+    "crates/app", "crates/appearance", "crates/orbit", "crates/vulkan",
+    "crates/directx", "crates/opengl", "crates/dxgi-proxy", "crates/native",
+    "crates/ipc", "crates/limiter",
+]
 
 [workspace.package]
 version = "0.6.0"
 edition = "2024"
 license = "MIT"
 authors = ["ButterCap contributors"]
+
+[workspace.dependencies]
+appearance = { package = "buttercap-appearance", path = "crates/appearance" }
+# Keep the app, Windows backend and test harness on the same GPUI release.
+gpui = { git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false }
+gpui_platform_windows = { git = "https://github.com/soyjxck/gpui", tag = "v0.3.0-hibiki.1", default-features = false }
 
 [profile.release]
 opt-level = 2

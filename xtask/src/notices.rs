@@ -5,9 +5,74 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
+
+// The fork URL and revision in Cargo's source ID can differ from the
+// package's upstream repository metadata. Keep the tag as a readable label
+// and link to the exact checkout, without Cargo query syntax or local paths.
+fn attribution(name: &str, version: &str, source: &str) -> Result<(String, String)> {
+    let label = format!("{name} {version}");
+    let Some(git) = source.strip_prefix("git+") else {
+        return Ok((label, format!("https://crates.io/crates/{name}/{version}")));
+    };
+    let (url, revision) = git.rsplit_once('#').context("Missing Git revision")?;
+    ensure!(
+        revision.len() >= 12 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid Git revision for {label}"
+    );
+    let (repo, query) = url.split_once('?').unwrap_or((url, ""));
+    let repo = repo.trim_end_matches('/').trim_end_matches(".git");
+    ensure!(
+        repo.starts_with("https://") && !repo.contains('@'),
+        "Expected a public Git source for {label}"
+    );
+    let reference = query.strip_prefix("tag=").unwrap_or(&revision[..12]);
+    Ok((
+        format!("{label} [Git {reference}]"),
+        format!("{repo}/tree/{revision}"),
+    ))
+}
+
+fn collect_licenses(dir: &Path, files: &mut BTreeSet<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let file = entry.file_name().to_string_lossy().to_ascii_uppercase();
+        if [
+            "LICENSE",
+            "LICENCE",
+            "COPYING",
+            "NOTICE",
+            "COPYRIGHT",
+            "UNLICENSE",
+        ]
+        .iter()
+        .any(|prefix| file.starts_with(prefix))
+        {
+            if entry.file_type()?.is_dir() {
+                for item in fs::read_dir(entry.path())? {
+                    files.insert(item?.path());
+                }
+            } else {
+                files.insert(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn license_body(body: &str) -> Option<&str> {
+    let body = body.trim();
+    // Without native symlinks Git can check out a workspace license link
+    // as a one-line path (../../LICENSE-APACHE in GPUI). We collect the
+    // checkout's actual licenses separately. Never follow paths from text.
+    if body.is_empty() || (body.starts_with("../") && !body.contains('\n')) {
+        None
+    } else {
+        Some(body)
+    }
+}
 
 pub fn write(root: &Path, output: &Path) -> Result<()> {
     let mut packages = BTreeMap::new();
@@ -32,28 +97,24 @@ pub fn write(root: &Path, output: &Path) -> Result<()> {
             .as_array()
             .context("Missing package list")?
         {
-            if pkg["source"].is_null() {
+            let Some(source) = pkg["source"].as_str() else {
                 continue;
-            }
-            let label = format!(
-                "{} {}",
-                pkg["name"].as_str().unwrap(),
-                pkg["version"].as_str().unwrap()
-            );
-            packages.insert(label, pkg.clone());
+            };
+            let name = pkg["name"].as_str().context("Missing package name")?;
+            let version = pkg["version"].as_str().context("Missing package version")?;
+            // The registry and Git builds of async-task share a name and version.
+            let key = (name.to_owned(), version.to_owned(), source.to_owned());
+            packages.insert(key, pkg.clone());
         }
     }
     let mut out = String::from(
         "ButterCap uses the following third-party Rust packages, including build and test dependencies.\nEach is distributed under its own terms.\n\n",
     );
     let mut texts = BTreeMap::<String, BTreeSet<String>>::new();
-    for (label, pkg) in packages {
-        let name = pkg["name"].as_str().unwrap();
-        let version = pkg["version"].as_str().unwrap();
+    for ((name, version, source), pkg) in packages {
         let license = pkg["license"].as_str().unwrap_or("See license text");
-        out.push_str(&format!(
-            "{label}  ({license})\nhttps://crates.io/crates/{name}/{version}\n"
-        ));
+        let (label, url) = attribution(&name, &version, &source)?;
+        out.push_str(&format!("{label}  ({license})\n{url}\n"));
         if let Some(authors) = pkg["authors"].as_array() {
             for author in authors.iter().filter_map(|v| v.as_str()) {
                 out.push_str(author);
@@ -64,33 +125,24 @@ pub fn write(root: &Path, output: &Path) -> Result<()> {
         let dir = Path::new(pkg["manifest_path"].as_str().unwrap())
             .parent()
             .unwrap();
-        let mut files = Vec::new();
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let file = entry.file_name().to_string_lossy().to_ascii_uppercase();
-            if [
-                "LICENSE",
-                "LICENCE",
-                "COPYING",
-                "NOTICE",
-                "COPYRIGHT",
-                "UNLICENSE",
-            ]
-            .iter()
-            .any(|prefix| file.starts_with(prefix))
-            {
-                if entry.file_type()?.is_dir() {
-                    for item in fs::read_dir(entry.path())? {
-                        files.push(item?.path());
-                    }
-                } else {
-                    files.push(entry.path());
-                }
+        let mut files = BTreeSet::new();
+        collect_licenses(dir, &mut files)?;
+        let git = source.starts_with("git+");
+        if git {
+            // The workspace root carries the fork's notices as well as the
+            // upstream license shared by the nested crates.
+            let checkout = dir
+                .ancestors()
+                .find(|parent| parent.join(".git").exists())
+                .with_context(|| format!("No Git checkout for {label}"))?;
+            if checkout != dir {
+                collect_licenses(checkout, &mut files)?;
             }
         }
         if let Some(path) = pkg["license_file"].as_str() {
-            files.push(dir.join(path));
+            files.insert(dir.join(path));
         }
+        let mut has_text = false;
         for file in files {
             if !file.is_file() {
                 continue;
@@ -98,13 +150,15 @@ pub fn write(root: &Path, output: &Path) -> Result<()> {
             let body = fs::read_to_string(&file)
                 .with_context(|| format!("Cannot read license for {label}"))?
                 .replace("\r\n", "\n");
-            if !body.trim().is_empty() {
+            if let Some(body) = license_body(&body) {
+                has_text = true;
                 texts
-                    .entry(body.trim().to_owned())
+                    .entry(body.to_owned())
                     .or_default()
                     .insert(label.clone());
             }
         }
+        ensure!(!git || has_text, "Missing checkout license for {label}");
     }
     for (body, labels) in texts {
         out.push_str("\n\n==========================================================\n");
@@ -125,4 +179,48 @@ pub fn write(root: &Path, output: &Path) -> Result<()> {
     out.push('\n');
     fs::write(output, out)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_and_registry_attributions_are_distinct() {
+        let (registry, url) =
+            attribution("async-task", "4.8.0", "registry+https://example.org").unwrap();
+        assert_eq!(url, "https://crates.io/crates/async-task/4.8.0");
+        let (git, url) = attribution(
+            "async-task",
+            "4.8.0",
+            "git+https://github.com/Veykril/async-task.git?rev=012345abcdef#012345abcdef",
+        )
+        .unwrap();
+        assert_ne!(git, registry);
+        assert_eq!(
+            url,
+            "https://github.com/Veykril/async-task/tree/012345abcdef"
+        );
+    }
+
+    #[test]
+    fn gpui_notice_uses_the_tag_and_full_license_text() {
+        let (label, url) = attribution(
+            "gpui",
+            "0.3.0",
+            concat!(
+                "git+https://github.com/soyjxck/gpui?tag=v0.3.0-hibiki.1",
+                "#dde808e1b48e916968a8e87d6299a87b57ff9852"
+            ),
+        )
+        .unwrap();
+        assert!(label.contains("v0.3.0-hibiki.1"));
+        assert_eq!(
+            url,
+            "https://github.com/soyjxck/gpui/tree/dde808e1b48e916968a8e87d6299a87b57ff9852"
+        );
+        assert_eq!(license_body("../../LICENSE-APACHE\r\n"), None);
+        assert_eq!(license_body("../../../LICENSE-APACHE"), None);
+        assert_eq!(license_body("Apache License\n"), Some("Apache License"));
+    }
 }

@@ -1,4 +1,4 @@
-//! The controller's Win32 message adapter. The subclass and egui share the UI
+//! The controller's Win32 message adapter. The subclass and GPUI share the UI
 //! thread. Callbacks enqueue model changes instead of borrowing the app in a
 //! potentially reentrant call such as ShowWindow or TrackPopupMenu.
 mod gamepad;
@@ -7,7 +7,7 @@ mod tray;
 
 pub use startup::{set_startup, startup_enabled};
 
-use eframe::egui::{Context, ViewportCommand, WindowLevel};
+use appearance::Theme;
 use std::{
     cell::{Cell, RefCell},
     env,
@@ -34,11 +34,12 @@ use windows_sys::{
 
 #[derive(Default, Clone, Copy)]
 pub struct Options {
+    pub theme: Theme,
     pub hotkeys: bool,
     pub tray: bool,
     pub topmost: bool,
     pub gamepad: bool,
-    pub pad_target: Option<eframe::egui::Id>,
+    pub pad_target: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -87,6 +88,7 @@ struct Window {
     taskbar_created: u32,
     listening: Cell<bool>,
     tray_added: Cell<bool>,
+    popup: RefCell<Weak<tray::Popup>>,
     keys: Cell<[bool; KEYS.len()]>,
     options: Cell<Options>,
     pad: RefCell<gamepad::Gamepad>,
@@ -100,7 +102,7 @@ thread_local! {
 }
 
 impl Shell {
-    pub fn update(&mut self, owner: HWND, ctx: &Context, options: Options) -> Vec<Action> {
+    pub fn update(&mut self, owner: HWND, options: Options) -> Vec<Action> {
         if owner.is_null() || cfg!(test) {
             return vec![];
         }
@@ -115,11 +117,17 @@ impl Shell {
         let window = self.window.as_ref().unwrap();
         let previous = window.options.replace(options);
         if previous.topmost != options.topmost {
-            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if options.topmost {
-                WindowLevel::AlwaysOnTop
+            let level = if options.topmost {
+                HWND_TOPMOST
             } else {
-                WindowLevel::Normal
-            }));
+                HWND_NOTOPMOST
+            };
+            // SAFETY: Change only the controller's z-order. Applying a saved
+            // preference must not activate a window launched to the tray.
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if unsafe { SetWindowPos(window.hwnd, level, 0, 0, 0, 0, flags) } == 0 {
+                window.queue(Action::Error("Couldn't change Always on top.".into()));
+            }
         }
         if window.listening.get() {
             window.configure(previous, options);
@@ -130,13 +138,14 @@ impl Shell {
 
 impl Window {
     fn attach(hwnd: HWND) -> Rc<Self> {
-        // SAFETY: This is the owner thread of eframe's root window.
+        // SAFETY: This is the owner thread of the root window.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let window = Rc::new(Self {
             hwnd,
             taskbar_created,
             listening: Cell::new(false),
             tray_added: Cell::new(false),
+            popup: RefCell::default(),
             keys: Cell::default(),
             options: Cell::default(),
             pad: RefCell::default(),
@@ -155,7 +164,7 @@ impl Window {
             window.listening.set(true);
             SetPropW(hwnd, DESKTOP, hwnd);
             if env::args_os().nth(1).as_deref() == Some("--tray".as_ref()) {
-                // eframe shows its window after the first paint.
+                // Defer minimizing until the shell has installed its tray icon.
                 PostMessageW(hwnd, START_MINIMIZED, 0, 0);
             }
         }
@@ -246,7 +255,7 @@ impl Window {
         if pending.len() < 64 {
             pending.push(action);
         }
-        // SAFETY: Wake winit even if the window is minimized in the tray.
+        // SAFETY: Wake the event loop even if the window is in the tray.
         // PostMessage is asynchronous and never carries Rust data.
         if pending.len() == 1 {
             unsafe {
@@ -347,9 +356,8 @@ impl Window {
                     }
             }),
             WM_TIMER if wp == TRAY_TIMER => {
-                // Winit's normal redraw request has no effect on a hidden
-                // HWND. Keep the controller's one-second minimized tick alive
-                // for deferred saves, game discovery and session changes.
+                // Keep the event loop awake for deferred saves, game discovery
+                // and session changes while the window is hidden.
                 unsafe {
                     if IsWindowVisible(self.hwnd) == 0 {
                         PostMessageW(self.hwnd, WM_PAINT, 0, 0);
@@ -359,15 +367,8 @@ impl Window {
                 }
                 None
             }
-            WM_CLOSE => {
-                // Eframe completes a close request on its next paint.
-                unsafe {
-                    PostMessageW(self.hwnd, WM_PAINT, 0, 0);
-                }
-                return false;
-            }
             WM_SIZE if wp == SIZE_MINIMIZED as usize && self.tray_added.get() => {
-                // SAFETY: Let winit process the size change before hiding.
+                // SAFETY: Let GPUI process the size change before hiding.
                 unsafe {
                     PostMessageW(self.hwnd, HIDE_MINIMIZED, 0, 0);
                 }
@@ -392,9 +393,7 @@ impl Window {
                 }
                 None
             }
-            TRAY_MESSAGE if self.tray_added.get() => {
-                tray::event(self.hwnd, lp as u32 & 0xffff, options.topmost)
-            }
+            TRAY_MESSAGE if self.tray_added.get() => tray::event(self, lp as u32 & 0xffff),
             _ if message != 0 && message == self.taskbar_created && options.tray => {
                 self.add_icon();
                 None
@@ -425,11 +424,19 @@ unsafe extern "system" fn dispatch(
     _: usize,
 ) -> LRESULT {
     let window = DESKTOP_WINDOW.with(|slot| slot.borrow().upgrade());
-    if let Some(window) = window
-        && window.hwnd == hwnd
-        && window.handle(message, wp, lp)
-    {
-        return 0;
+    if let Some(window) = window.filter(|window| window.hwnd == hwnd) {
+        if matches!(message, WM_MEASUREITEM | WM_DRAWITEM | WM_MENUCHAR) {
+            let popup = window.popup.borrow().upgrade();
+            if let Some(popup) = popup {
+                // SAFETY: Forward synchronous owner-draw messages for our popup.
+                if let Some(result) = unsafe { popup.handle(message, wp, lp) } {
+                    return result;
+                }
+            }
+        }
+        if window.handle(message, wp, lp) {
+            return 0;
+        }
     }
     // SAFETY: Pass the original parameters to the rest of the subclass chain.
     unsafe { DefSubclassProc(hwnd, message, wp, lp) }
@@ -525,8 +532,8 @@ mod tests {
                 [Action::ToggleLimit, Action::Step(1000)]
             );
             assert_eq!(IsWindowVisible(hwnd), 0);
-            // A hidden HWND never receives a normal redraw request. Each
-            // event must independently wake eframe, including final close.
+            // Hidden windows still receive explicit wakes. GPUI handles
+            // close requests through the normal subclass chain.
             let take_paint = || {
                 let mut event = MSG::default();
                 PeekMessageW(&mut event, hwnd, WM_PAINT, WM_PAINT, PM_REMOVE) != 0
@@ -535,7 +542,7 @@ mod tests {
             SendMessageW(hwnd, WM_TIMER, TRAY_TIMER, 0);
             assert!(take_paint());
             assert!(!window.handle(WM_CLOSE, 0, 0));
-            assert!(take_paint());
+            assert!(!take_paint());
             assert_ne!(DestroyWindow(hwnd), 0);
             assert!(!window.listening.get());
         }

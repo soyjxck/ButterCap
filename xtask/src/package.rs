@@ -76,6 +76,7 @@ fn stage_under(root: &Path, artifacts: &Path) -> Result<Vec<PathBuf>> {
     let output = artifacts.join("ButterCap");
     let build = |target: &str| root.join("artifacts/rust").join(target).join("release");
     let x64 = build(X64);
+    crate::desktop::check_controls(&x64.join("ButterCap.exe"))?;
     let files = [
         (x64.join("ButterCap.exe"), "ButterCap.exe"),
         (x64.join("ButterCapDemo.exe"), "ButterCapDemo.exe"),
@@ -209,6 +210,7 @@ fn sources(root: &Path) -> Result<Vec<PathBuf>> {
         "docs/header.svg",
         "docs/ButterCap.png",
         "docs/ButterCapDark.png",
+        "docs/ButterCapLight.png",
         "docs/Orbit.png",
         "docs/OrbitOpenGL.png",
         "docs/DirectX.png",

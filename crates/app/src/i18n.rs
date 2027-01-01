@@ -1,6 +1,4 @@
-//! Compact dictionaries for the dashboard and native controls. Keep English
-//! labels as the stable egui IDs, including across a live language change.
-mod arabic;
+//! Shared translation tables. GPUI and the native shell both shape logical Unicode text.
 mod east;
 mod other;
 mod west;
@@ -76,6 +74,7 @@ const EN: &str = concat!(
     "|Install the managed DXGI proxy for this EXE before launching.",
     "|Extract the complete ZIP. The matching Vulkan layer is missing or invalid.",
     "|Put ButterCap in a folder without semicolons.",
+    "|Game profiles",
 );
 fn locales() -> impl Iterator<Item = Locale> {
     std::iter::once(("en", "English", EN)).chain(
@@ -93,14 +92,6 @@ static CATALOG: LazyLock<Vec<HashMap<&str, &str>>> = LazyLock::new(|| {
         .map(|(_, _, labels)| EN.split('|').zip(labels.split('|')).collect())
         .collect()
 });
-// epaint positions individual glyphs. Native Windows menus perform their
-// own shaping and must receive the original logical text.
-static ARABIC: LazyLock<HashMap<&str, String>> = LazyLock::new(|| {
-    let labels = locales().find(|row| row.0 == "ar").unwrap().2;
-    EN.split('|')
-        .zip(labels.split('|').map(arabic::display))
-        .collect()
-});
 thread_local! { static ACTIVE:Cell<usize>=const {Cell::new(0)}; }
 
 pub fn set(code: &str) {
@@ -110,21 +101,6 @@ pub fn language() -> &'static str {
     LANGUAGES[ACTIVE.get()].0
 }
 pub fn name(code: &str) -> &'static str {
-    // The selected language's fallback font is loaded on demand.
-    if code != language() {
-        match code {
-            "ja" => return "Japanese",
-            "zh-CN" => return "Chinese (Simplified)",
-            "zh-TW" => return "Chinese (Traditional)",
-            "ko" => return "Korean",
-            "th" => return "Thai",
-            _ => {}
-        }
-    }
-    if code == "ar" {
-        static NAME: LazyLock<String> = LazyLock::new(|| arabic::display("العربية"));
-        return &NAME;
-    }
     LANGUAGES
         .iter()
         .find(|(c, _)| *c == code)
@@ -132,11 +108,6 @@ pub fn name(code: &str) -> &'static str {
         .unwrap_or("English")
 }
 pub fn tr(text: &str) -> &str {
-    if language() == "ar"
-        && let Some(word) = ARABIC.get(text)
-    {
-        return word;
-    }
     native(text)
 }
 pub fn native(text: &str) -> &str {
@@ -205,6 +176,7 @@ mod tests {
             assert_eq!(tr("Caravan.exe"), "Caravan.exe");
             if code != "en" {
                 for key in [
+                    "Game profiles",
                     "Create game shortcut",
                     "Game shortcut created.",
                     "Start this saved profile from a shortcut with its selected launch mode.",

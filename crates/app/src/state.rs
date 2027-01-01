@@ -1,17 +1,16 @@
 use crate::{
-    platform,
+    picker::Picker,
     running::{Row, SteamStatus},
-    theme::Theme,
 };
+use appearance::Theme;
 use buttercap_controller::{
     Book, GameImage, LaunchMode, MAX, MIN, Profile, format_rate, same_path,
 };
 use buttercap_ipc::{FrameSnapshot, FrameSource, Host, Session};
 use std::{
-    fs::File,
-    io::{self, BufWriter, Write},
+    io,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::Child,
     sync::{
         Arc,
         mpsc::{self, Receiver},
@@ -19,12 +18,15 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::Foundation::HWND;
 
+mod capture;
 mod generation;
 mod options;
+mod orbit;
 mod targets;
 pub use targets::Target;
+
+const PROFILE_SAVE_DELAY: Duration = Duration::from_millis(400);
 
 fn session_mode(source: FrameSource) -> LaunchMode {
     match source {
@@ -103,8 +105,9 @@ pub struct Controller {
     pub receiving: bool,
     pub applied: bool,
     pub edit: String,
-    pub focus_edit: bool,
+    orbit_theme_pending: bool,
     pub panel: Panel,
+    pub picker: Option<Picker>,
     pub setup: Option<GameImage>,
     pub addon: Option<buttercap_controller::GameAddon>,
     pub reported_multiplier: u32,
@@ -173,8 +176,9 @@ impl Controller {
             frozen: None,
             receiving: false,
             applied: false,
-            focus_edit: false,
+            orbit_theme_pending: false,
             panel: Panel::Main,
+            picker: None,
             setup: None,
             addon: None,
             reported_multiplier: 0,
@@ -228,7 +232,7 @@ impl Controller {
                 request,
                 self.manual_multiplier(),
             );
-            self.dirty = Some(Instant::now() + Duration::from_millis(400));
+            self.schedule_save();
             self.clear();
         }
         self.reset_edit();
@@ -257,6 +261,11 @@ impl Controller {
             self.inform("Unchanged. Enter 10–1000 FPS with up to three decimal places.");
         }
         self.reset_edit();
+    }
+
+    fn schedule_save(&mut self) {
+        // Rapid edits share one write, even when they come from different controls.
+        self.dirty = Some(Instant::now() + PROFILE_SAVE_DELAY);
     }
 
     fn save(&mut self) {
@@ -340,27 +349,31 @@ impl Controller {
         let target = &self.targets[index];
         let session = target.session.as_ref().unwrap();
         if attached {
-            if !target.demo {
+            let added_profile = if target.demo {
+                false
+            } else {
                 match ensure_attach_profile(
                     &mut self.book,
                     &target.path,
                     session_mode(session.source),
                 ) {
-                    Ok(true) => self.dirty = Some(Instant::now() + Duration::from_millis(400)),
-                    Ok(false) => {}
+                    Ok(added) => added,
                     Err(_) => {
                         self.close_panel();
                         self.inform("Couldn’t save this game profile.");
                         return;
                     }
                 }
-            }
+            };
             self.host.set_limit_with_multiplier(
                 &target.path,
                 self.book.get(&target.path).request(),
                 self.book.multiplier(&target.path),
             );
             session.set_attached(true);
+            if added_profile {
+                self.schedule_save();
+            }
             self.select(index);
             self.close_panel();
             if !self.profile().enabled && !self.active.demo {
@@ -419,7 +432,7 @@ impl Controller {
             profile.request(),
             self.book.multiplier(image.image()),
         );
-        self.dirty = Some(Instant::now() + Duration::from_millis(400));
+        self.schedule_save();
         let (sender, result) = mpsc::sync_channel(1);
         let folder = self.folder.clone();
         let path = image.image().to_owned();
@@ -506,59 +519,6 @@ impl Controller {
         }
     }
 
-    fn read(&mut self) {
-        if let Some(session) = &self.active.session {
-            let current = session.read(self.profile().request());
-            self.applied = current.applied;
-            self.receiving = current.receiving;
-            if !self.frozen() {
-                self.reported_multiplier = current.frame_multiplier;
-                self.automatic_multiplier = current.automatic_multiplier;
-                self.driver_status = current.driver_status;
-                self.frames = current.frames;
-            }
-        } else {
-            self.reported_multiplier = 0;
-            self.automatic_multiplier = None;
-            self.driver_status = None;
-            self.applied = false;
-            self.receiving = false;
-        }
-    }
-    pub fn clear(&mut self) {
-        self.frames = Arc::default();
-        self.frozen = None;
-        if let Some(session) = &self.active.session {
-            session.clear();
-        }
-        self.read();
-    }
-    pub fn frozen(&self) -> bool {
-        self.frozen.is_some()
-    }
-    pub fn graph_limits(&self) -> (u32, u32) {
-        match &self.frozen {
-            Some(capture) => (capture.request, capture.ceiling),
-            None => (self.base_request(), self.active.ceiling()),
-        }
-    }
-    pub fn freeze(&mut self) {
-        if self.frozen.take().is_some() {
-            self.frames = Arc::default();
-            self.refresh_targets();
-            self.read();
-        } else if !self.frames.samples.is_empty()
-            && let Some(session) = &self.active.session
-        {
-            self.frozen = Some(FrozenCapture {
-                request: self.base_request(),
-                multiplier: self.multiplier(),
-                ceiling: session.ceiling,
-                source: session.source,
-                pid: session.pid,
-            });
-        }
-    }
     pub fn tick(&mut self, editing: bool, minimized: bool) -> Duration {
         self.updates.poll();
         let now = Instant::now();
@@ -568,22 +528,7 @@ impl Controller {
         if now >= self.next_refresh {
             self.refresh_generation();
             self.track_launches();
-            if let Some(demo) = self.demo.as_mut() {
-                match demo.try_wait() {
-                    Ok(Some(status)) => {
-                        self.demo = None;
-                        self.waiting_demo = false;
-                        self.stopping = false;
-                        if !status.success() {
-                            self.inform(
-                                "Orbit stopped. Check the graphics folder and selected renderer.",
-                            );
-                        }
-                    }
-                    Ok(None) if self.stopping => platform::request_orbit_close(demo.id()),
-                    _ => {}
-                }
-            }
+            self.poll_demo();
             if !editing && !matches!(self.panel, Panel::Setup | Panel::Options) {
                 self.steam.update();
                 self.refresh_targets();
@@ -604,68 +549,6 @@ impl Controller {
             .min(self.dirty.unwrap_or(self.next_refresh))
             .saturating_duration_since(now)
     }
-    pub fn orbit_gl(&self) -> bool {
-        self.book.orbit_gl()
-    }
-    pub fn set_orbit_gl(&mut self, gl: bool) {
-        if self.demo.is_none() && gl != self.book.orbit_gl() {
-            self.book.set_orbit_gl(gl);
-            self.dirty = Some(Instant::now() + Duration::from_millis(400));
-        }
-    }
-    pub fn toggle_demo(&mut self, window: HWND) {
-        if let Some(child) = self.demo.as_mut() {
-            self.stopping = true;
-            if matches!(child.try_wait(), Ok(None)) {
-                platform::request_orbit_close(child.id());
-            }
-        } else {
-            let mut launch = Command::new(self.book.demo());
-            launch.current_dir(&self.folder);
-            if self.orbit_gl() {
-                launch.arg("--opengl");
-            }
-            if !window.is_null() {
-                launch.arg("--beside").arg((window as usize).to_string());
-            }
-            match launch.spawn() {
-                Ok(child) => {
-                    self.demo = Some(child);
-                    self.pending_pid = None;
-                    self.waiting_demo = true;
-                    self.refresh_targets();
-                }
-                Err(_) => self.inform("Place ButterCapDemo.exe beside ButterCap to run Orbit."),
-            }
-        }
-        self.next_refresh = Instant::now();
-    }
-
-    pub fn write_csv(&self, writer: impl Write) -> io::Result<()> {
-        let (request, ceiling) = self.graph_limits();
-        self.frames.write_csv(writer, request, ceiling)
-    }
-
-    pub fn export(&mut self, owner: HWND) {
-        if self.frames.samples.is_empty() {
-            return;
-        }
-        let result = platform::choose_csv(owner, &self.folder).and_then(|chosen| {
-            let Some(file) = chosen else {
-                return Ok(false);
-            };
-            let mut writer = BufWriter::new(File::create(file)?);
-            self.write_csv(&mut writer)?;
-            writer.flush()?;
-            Ok(true)
-        });
-        match result {
-            Ok(true) => self.inform("Frame times saved."),
-            Ok(false) => {}
-            Err(_) => self.inform("Couldn’t save the CSV. Choose a writable location."),
-        }
-    }
-
     pub fn add_game(&mut self, path: &Path) {
         let live_mode = if !self.has_profile(path) {
             self.host
@@ -697,20 +580,12 @@ impl Controller {
         }
         self.setup_game();
     }
-    pub fn choose_game(&mut self, owner: HWND) {
-        self.choose_game_in(owner, None);
+    pub fn choose_game(&mut self) {
+        self.choose_game_in(None);
     }
-    pub fn choose_game_in(&mut self, owner: HWND, folder: Option<&Path>) {
-        match platform::choose_exe(owner, folder) {
-            Ok(Some(path)) => {
-                self.close_panel();
-                self.add_game(&path);
-            }
-            Ok(None) => {}
-            Err(e) => {
-                self.close_panel();
-                self.inform(e.to_string());
-            }
+    pub fn choose_game_in(&mut self, folder: Option<&Path>) {
+        if self.picker.is_none() {
+            self.picker = Some(Picker::game(folder.map(Path::to_owned)));
         }
     }
     pub fn setup_game(&mut self) {
@@ -725,7 +600,7 @@ impl Controller {
                 self.inform("Could not save this game profile.");
                 return;
             }
-            self.dirty = Some(Instant::now() + Duration::from_millis(400));
+            self.schedule_save();
         }
         self.panel = Panel::Setup;
         self.setup = GameImage::inspect(&self.active.path).ok();
@@ -805,7 +680,7 @@ impl Controller {
             && self.setup.is_some()
             && self.book.set_launch_mode(&self.active.path, mode).is_ok()
         {
-            self.dirty = Some(Instant::now() + Duration::from_millis(400));
+            self.schedule_save();
             self.setup_game();
         }
     }
@@ -951,11 +826,7 @@ impl Drop for Controller {
         if self.dirty.is_some() {
             self.save();
         }
-        if let Some(child) = self.demo.as_mut()
-            && matches!(child.try_wait(), Ok(None))
-        {
-            platform::request_orbit_close(child.id());
-        }
+        self.request_demo_close();
     }
 }
 

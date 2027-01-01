@@ -72,6 +72,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Instalează proxy-ul DXGI gestionat pentru acest EXE înainte de pornire.",
             "|Extrage tot fișierul ZIP. Stratul Vulkan necesar lipsește sau este invalid.",
             "|Pune ButterCap într-un dosar fără punct și virgulă în cale.",
+            "|Profiluri de joc",
         ),
     ),
     (
@@ -147,6 +148,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Εγκαταστήστε το διαχειριζόμενο proxy DXGI για αυτό το EXE πριν από την εκκίνηση.",
             "|Αποσυμπιέστε όλο το ZIP. Το απαιτούμενο επίπεδο Vulkan λείπει ή δεν είναι έγκυρο.",
             "|Βάλτε το ButterCap σε φάκελο χωρίς τον χαρακτήρα «;» στη διαδρομή.",
+            "|Προφίλ παιχνιδιών",
         ),
     ),
     (
@@ -222,6 +224,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Pasang proksi DXGI terkelola untuk EXE ini sebelum memulai.",
             "|Ekstrak seluruh ZIP. Lapisan Vulkan yang diperlukan hilang atau tidak valid.",
             "|Letakkan ButterCap di folder tanpa titik koma.",
+            "|Profil gim",
         ),
     ),
     (
@@ -297,6 +300,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Pasang proksi DXGI terurus untuk EXE ini sebelum mula.",
             "|Ekstrak seluruh ZIP. Lapisan Vulkan yang diperlukan tiada atau tidak sah.",
             "|Letakkan ButterCap dalam folder tanpa koma bernoktah.",
+            "|Profil permainan",
         ),
     ),
     (
@@ -372,6 +376,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Cài proxy DXGI do ButterCap quản lý cho EXE này trước khi chạy.",
             "|Giải nén toàn bộ ZIP. Lớp Vulkan cần thiết bị thiếu hoặc không hợp lệ.",
             "|Đặt ButterCap trong thư mục có đường dẫn không chứa dấu chấm phẩy.",
+            "|Hồ sơ game",
         ),
     ),
     (
@@ -447,6 +452,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Prije pokretanja instaliraj upravljani DXGI posrednik za ovaj EXE.",
             "|Raspakiraj cijeli ZIP. Potreban sloj Vulkan nedostaje ili nije valjan.",
             "|Smjesti ButterCap u mapu bez točke sa zarezom u putanji.",
+            "|Profili igara",
         ),
     ),
     (
@@ -522,6 +528,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|ثبت وسيط DXGI المدار لملف EXE هذا قبل التشغيل.",
             "|فك ضغط ملف ZIP بالكامل. طبقة Vulkan المطلوبة مفقودة أو غير صالحة.",
             "|ضع ButterCap في مجلد خال من الفواصل المنقوطة.",
+            "|ملفات تعريف الألعاب",
         ),
     ),
 ];

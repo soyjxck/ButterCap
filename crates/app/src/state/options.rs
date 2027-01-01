@@ -20,8 +20,11 @@ impl Controller {
         })
     }
 
-    pub fn game_shortcut(&mut self, owner: HWND) {
-        if self.panel != Panel::Options || self.active.demo || !self.has_profile(&self.active.path)
+    pub fn game_shortcut(&mut self) {
+        if self.picker.is_some()
+            || self.panel != Panel::Options
+            || self.active.demo
+            || !self.has_profile(&self.active.path)
         {
             return;
         }
@@ -30,24 +33,31 @@ impl Controller {
             self.setup_error = Some(tr("Save the game profile before creating a shortcut.").into());
             return;
         }
-        let path = &self.active.path;
-        let result = platform::choose_shortcut(owner, path).and_then(|destination| {
-            let Some(dest) = destination else {
-                return Ok(false);
-            };
-            crate::shortcut::create(dest, path, &self.book)?;
-            Ok(true)
-        });
-        match result {
-            Ok(true) => {
-                self.close_panel();
-                self.inform(tr("Game shortcut created."));
-            }
-            Ok(false) => {}
-            Err(e) => {
-                self.setup_error = Some(format!("{} {e}", tr("Could not create a shortcut.")))
-            }
+        if let Some(id) = self.book.shortcut_id(&self.active.path) {
+            self.picker = Some(Picker::shortcut(self.active.path.clone(), id));
         }
+    }
+
+    pub(crate) fn finish_shortcut(
+        &mut self,
+        game: &Path,
+        id: &str,
+        destination: PathBuf,
+    ) -> io::Result<()> {
+        if self.panel != Panel::Options
+            || !same_path(game, &self.active.path)
+            || self.book.shortcut_id(game).as_deref() != Some(id)
+            || self.book.read_only()
+            || self.save_error.is_some()
+        {
+            return Err(io::Error::other(
+                tr("Save the game profile before creating a shortcut.").to_owned(),
+            ));
+        }
+        crate::shortcut::create(destination, game, &self.book)?;
+        self.close_panel();
+        self.inform(tr("Game shortcut created."));
+        Ok(())
     }
 
     pub fn persist_settings(&mut self) {
@@ -133,16 +143,9 @@ impl Controller {
         }
     }
 
-    pub fn choose_launcher(&mut self, owner: HWND) {
-        match platform::choose_exe(owner, self.active.path.parent()) {
-            Ok(Some(path))
-                if GameImage::inspect(&path).is_ok()
-                    && !same_path(&path, &self.folder.join("ButterCap.exe")) =>
-            {
-                self.save_options(Some(path), self.manual_multiplier());
-            }
-            Ok(None) => (),
-            _ => self.setup_error = Some(tr("Choose a readable local launcher EXE.").into()),
+    pub fn choose_launcher(&mut self) {
+        if self.picker.is_none() && self.panel == Panel::Options && !self.active.demo {
+            self.picker = Some(Picker::launcher(self));
         }
     }
 

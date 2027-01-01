@@ -1,6 +1,10 @@
 use super::*;
 use buttercap_ipc::Client;
-use std::{env, io::Read, process::Stdio};
+use std::{
+    env,
+    io::Read,
+    process::{Command, Stdio},
+};
 
 fn fixture() -> tempfile::TempDir {
     tempfile::tempdir_in(env::current_exe().unwrap().parent().unwrap()).unwrap()

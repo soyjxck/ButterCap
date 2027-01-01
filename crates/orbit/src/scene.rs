@@ -1,4 +1,5 @@
-use std::f32::consts::PI;
+use appearance::Colors;
+use std::f32::consts::TAU;
 use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::{Common::*, *};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
@@ -15,8 +16,6 @@ pub const CENTRE: Vector2 = Vector2 {
     X: WIDTH / 2.,
     Y: HEIGHT / 2.,
 };
-pub const INK: u32 = 0x382607;
-pub const SUBTLE: u32 = 0x624819;
 
 fn colour(rgb: u32, a: f32) -> D2D1_COLOR_F {
     let channel = |shift| ((rgb >> shift) & 255u32) as f32 / 255.;
@@ -28,7 +27,7 @@ fn colour(rgb: u32, a: f32) -> D2D1_COLOR_F {
     }
 }
 
-pub fn point(radius: f32, angle: f32) -> Vector2 {
+fn point(radius: f32, angle: f32) -> Vector2 {
     let (sin, cos) = angle.sin_cos();
     Vector2::new(CENTRE.X + radius * cos, CENTRE.Y + radius * sin)
 }
@@ -98,7 +97,7 @@ impl Scene {
                 write.CreateTextFormat(
                     w!("Segoe UI"),
                     None,
-                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     13.,
@@ -154,7 +153,7 @@ impl Scene {
             let target = self
                 .factory
                 .CreateDxgiSurfaceRenderTarget(&surface, &properties)?;
-            let brush = target.CreateSolidColorBrush(&colour(INK, 1.), None)?;
+            let brush = target.CreateSolidColorBrush(&colour(0, 0.), None)?;
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             self.canvas = Some(Canvas {
                 brush,
@@ -165,7 +164,7 @@ impl Scene {
         }
     }
 
-    pub fn draw(&mut self, elapsed: f64, limit: u32, paused: bool) -> Result<()> {
+    pub fn draw(&mut self, elapsed: f64, limit: u32, paused: bool, c: &Colors) -> Result<()> {
         let canvas = self
             .canvas
             .as_ref()
@@ -178,8 +177,8 @@ impl Scene {
         }
         unsafe {
             canvas.target.BeginDraw();
-            canvas.target.Clear(Some(&colour(0xffe782, 1.)));
-            canvas.plot(elapsed);
+            canvas.target.Clear(Some(&colour(c.canvas, 1.)));
+            canvas.plot(elapsed, c);
             // Static wide strings and a cached FPS label avoid frame allocations.
             let pause_label = w!("Paused");
             let status = if paused {
@@ -196,11 +195,16 @@ impl Scene {
                 &self.leading,
                 w!("ORBIT    /    D3D11").as_wide(),
                 15.,
-                SUBTLE,
+                c.text,
             );
-            canvas.label(&self.leading, space.as_wide(), 282., SUBTLE);
-            canvas.label(&self.trailing, status, 15., INK);
-            canvas.label(&self.trailing, w!("Esc   Close").as_wide(), 282., SUBTLE);
+            canvas.label(&self.leading, space.as_wide(), 282., c.secondary);
+            canvas.label(&self.trailing, status, 15., c.text);
+            canvas.label(
+                &self.trailing,
+                w!("Esc   Close").as_wide(),
+                282.,
+                c.secondary,
+            );
             canvas.target.EndDraw(None, None)
         }
     }
@@ -227,47 +231,59 @@ impl Dial for Canvas {
         }
     }
 
-    fn tick(&self, a: f32, major: bool) {
+    fn tick(&self, from: Vector2, to: Vector2, rgb: u32) {
         unsafe {
-            self.brush
-                .SetColor(&colour(SUBTLE, if major { 0.9 } else { 0.42 }));
-            let from = point(if major { 112. } else { 116. }, a);
-            self.target
-                .DrawLine(from, point(119., a), &self.brush, 1., None);
+            self.brush.SetColor(&colour(rgb, 1.));
+            self.target.DrawLine(from, to, &self.brush, 1., None);
         }
     }
 }
 pub trait Dial {
     fn fill(&self, at: Vector2, radius: f32, rgb: u32, alpha: f32);
     fn ring(&self, radius: f32, rgb: u32, alpha: f32);
-    fn tick(&self, angle: f32, major: bool);
+    fn tick(&self, from: Vector2, to: Vector2, rgb: u32);
 
-    fn plot(&self, elapsed: f64) {
-        self.fill(CENTRE, 125., 0xfff9dc, 1.);
-        self.ring(125., 0xddbd4c, 1.);
-        for i in 0..60 {
-            let a = i as f32 * PI / 30.;
-            let major = i % 5 == 0;
-            self.tick(a, major);
+    fn plot(&self, elapsed: f64, c: &Colors) {
+        self.fill(CENTRE, 42., c.sun, 1.);
+        for i in 0..52 {
+            let angle = (i as f32 + 0.5) * TAU / 52.;
+            self.tick(point(124., angle), point(130., angle), c.text);
         }
-        // All three periods divide twelve seconds. Keep angles small even
-        // when Orbit has been running for hours.
+        // Keep three distinct speeds for motion testing. All three periods
+        // divide twelve seconds, bounding the angles even on very long runs.
         let t = (elapsed % 12.) as f32;
-        self.orbit(100., -90. + 180. * t, 0xa34b00);
-        self.orbit(72., 60. + 270. * t, INK);
-        self.orbit(44., 180. + 120. * t, 0xbc7600);
-        self.fill(CENTRE, 2., SUBTLE, 1.);
-    }
-
-    fn orbit(&self, radius: f32, degrees: f32, rgb: u32) {
-        self.ring(radius, rgb, 0.16);
-        for j in (0..23).rev() {
-            let p = point(radius, (degrees - j as f32 * 2.8).to_radians());
-            let strength = 1. - j as f32 / 23.;
-            self.fill(p, 0.75 + 3.25 * strength, rgb, strength * strength);
-            if j == 0 {
-                self.fill(p, 11., rgb, 0.15);
-                self.fill(p, 2.5, 0xffdc46, 1.);
+        for (orbit, degrees, radius, ink) in [
+            (117., -90. + 180. * t, 5.5, c.text),
+            (93., 60. + 270. * t, 6.5, c.trace),
+            (68., 180. + 120. * t, 5., c.text),
+        ] {
+            self.ring(orbit, c.text, 0.90);
+            let angle = degrees.to_radians();
+            for j in 0..4 {
+                let distance = radius + 4. + j as f32 * 5.5;
+                self.fill(
+                    point(orbit + 4., angle - distance / orbit),
+                    1.65 - j as f32 * 0.32,
+                    ink,
+                    1.,
+                );
+            }
+            let at = point(orbit, angle);
+            // Shift successively smaller disks towards the light. This uses
+            // the same primitives on Direct2D and WGL, including while paused.
+            self.fill(at + Vector2::new(0., 2.), radius * 1.2, 0, 0.13);
+            self.fill(at, radius, ink, 1.);
+            self.fill(at, radius, 0, 0.32);
+            let light = Vector2::new(-0.15, -0.32) * radius;
+            self.fill(at + light * 0.45, radius * 0.82, ink, 0.93);
+            for j in 1..=6 {
+                let progress = j as f32 / 6.;
+                self.fill(
+                    at + light * progress,
+                    radius * (0.75 - progress * 0.62),
+                    0xffffff,
+                    0.07 * progress,
+                );
             }
         }
     }

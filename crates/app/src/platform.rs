@@ -8,7 +8,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM},
-    System::SystemInformation::{GetLocalTime, GetWindowsDirectoryW},
+    System::SystemInformation::GetLocalTime,
     UI::{Controls::Dialogs::*, WindowsAndMessaging::*},
 };
 
@@ -51,23 +51,19 @@ pub fn show_graphics(root: &Path, bits: u8) -> io::Result<()> {
     Ok(())
 }
 
-pub fn fonts() -> Option<PathBuf> {
-    let mut buffer = [0u16; 1024];
-    // SAFETY: GetWindowsDirectoryW is given the actual buffer length in UTF-16 units.
-    let n = unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-    (n > 0 && n < buffer.len())
-        .then(|| PathBuf::from(OsString::from_wide(&buffer[..n])).join("Fonts"))
+pub fn alert(message: &str) {
+    appearance::alert("ButterCap", message);
 }
 
-pub fn alert(message: &str) {
-    // SAFETY: Synchronous dialog, both strings are NUL-terminated.
+pub fn set_icon(window: HWND) {
+    // SAFETY: The process owns both the window and the shared resource icon.
     unsafe {
-        MessageBoxW(
-            null_mut(),
-            wide(message).as_ptr(),
-            wide("ButterCap").as_ptr(),
-            MB_OK | MB_ICONWARNING,
-        );
+        let module = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+        let icon = LoadIconW(module, 101usize as _);
+        if !icon.is_null() {
+            SendMessageW(window, WM_SETICON, ICON_BIG as usize, icon as LPARAM);
+            SendMessageW(window, WM_SETICON, ICON_SMALL as usize, icon as LPARAM);
+        }
     }
 }
 
@@ -179,20 +175,46 @@ fn file_dialog(
 
 /// Send a close request only to the Orbit child whose process handle we own.
 pub fn request_orbit_close(pid: u32) {
-    unsafe extern "system" fn visit(window: HWND, wanted: LPARAM) -> i32 {
+    orbit_message(pid, WM_CLOSE, 0);
+}
+
+pub fn orbit_theme(pid: u32, theme: appearance::Theme) -> bool {
+    orbit_message(pid, appearance::ORBIT_THEME_MESSAGE, theme as usize)
+}
+
+fn orbit_message(pid: u32, message: u32, value: usize) -> bool {
+    struct Request {
+        pid: u32,
+        message: u32,
+        value: usize,
+        delivered: bool,
+    }
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
         let mut owner = 0u32;
-        // SAFETY: EnumWindows supplies a valid HWND. All operations are best effort.
+        let mut class = [0u16; 64];
+        // SAFETY: EnumWindows is synchronous. Only the launched demo's own window receives messages.
         unsafe {
+            let request = &mut *(data as *mut Request);
             GetWindowThreadProcessId(window, &mut owner);
-            if owner == wanted as u32 && IsWindowVisible(window) != 0 {
-                PostMessageW(window, WM_CLOSE, 0, 0);
+            if owner == request.pid
+                && GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) > 0
+                && class.starts_with(&wide("ButterCap.Motion"))
+            {
+                request.delivered = PostMessageW(window, request.message, request.value, 0) != 0;
                 return 0;
             }
         }
         1
     }
-    // SAFETY: The callback holds no borrow and its LPARAM is just a PID.
+    let mut request = Request {
+        pid,
+        message,
+        value,
+        delivered: false,
+    };
+    // SAFETY: The callback cannot outlive this stack frame.
     unsafe {
-        EnumWindows(Some(visit), pid as LPARAM);
+        EnumWindows(Some(visit), std::ptr::from_mut(&mut request) as LPARAM);
     }
+    request.delivered
 }

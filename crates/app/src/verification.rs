@@ -1,10 +1,11 @@
 //! Opt-in end-to-end checks. The portable build omits this entire module.
 //! cargo xtask desktop runs a separate copy in a new disposable directory.
 use crate::state::{Controller, Panel};
-use crate::theme::Theme;
+use anyhow::{Context as _, Result, ensure};
+use appearance::Theme;
 use buttercap_controller::{Book, LaunchMode};
-use buttercap_ipc::FrameSource;
-use eframe::egui::{Context, Event, ViewportCommand as Window, vec2};
+use buttercap_ipc::{FrameSource, Session};
+use gpui::{Context, Window, px, size};
 use std::{
     env, fs,
     io::Write,
@@ -21,6 +22,8 @@ use windows_sys::Win32::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stage {
     Idle,
+    Picker,
+    Running,
     Settings,
     Advanced,
     Guide,
@@ -32,12 +35,15 @@ enum Stage {
     Integrated,
     DirectX,
     Orbit,
+    Dark,
+    Light,
     Frozen,
     Fractional,
     Released,
     SwitchRenderer,
     OpenGL,
     GlLive,
+    GlLight,
     Finish,
     Done,
 }
@@ -74,11 +80,38 @@ impl Run {
         })
     }
 
-    pub fn tick(&mut self, ctx: &Context, model: &mut Controller, owner: HWND) {
-        if self.stage == Stage::Done {
-            ctx.send_viewport_cmd(Window::Close);
-            return;
+    pub fn tick(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<crate::ui::Desktop>,
+        model: &mut Controller,
+        owner: HWND,
+    ) {
+        // Do not put names of running programs from this PC in verification captures.
+        if self.stage == Stage::Running {
+            model.running_games.clear();
         }
+        if let Err(err) = self.advance(window, model, owner) {
+            let _ = writeln!(
+                self.file,
+                "FAIL {:?} ({:?}), target {}, receiving {}, samples {}, issue {:?}: {err:#}",
+                self.stage,
+                model.theme,
+                model.active.title(),
+                model.receiving,
+                model.frames.samples.len(),
+                model.issue()
+            );
+            self.stage = Stage::Done;
+        }
+        if self.stage == Stage::Done {
+            cx.quit();
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn advance(&mut self, window: &mut Window, model: &mut Controller, owner: HWND) -> Result<()> {
         let secs = self.since.elapsed().as_secs();
         if secs > 0 && secs.is_multiple_of(3) && secs != self.last_report {
             self.last_report = secs;
@@ -90,64 +123,81 @@ impl Run {
                 model.frames.samples.len(),
                 model.applied,
                 model.active.id()
-            )
-            .unwrap();
+            )?;
         }
-        if secs > 17 {
-            let _ = writeln!(
-                self.file,
-                "FAIL {:?}, target {}, receiving {}, samples {}, issue {:?}",
-                self.stage,
-                model.active.title(),
-                model.receiving,
-                model.frames.samples.len(),
-                model.issue()
-            );
-            ctx.send_viewport_cmd(Window::Close);
-            return;
-        }
-        ctx.request_repaint_after(Duration::from_millis(60));
+        ensure!(secs <= 17, "Timed out after {secs} seconds");
         let n = model.frames.samples.len();
         if self.capturing {
-            let Some(shot) = ctx.input(|i| {
-                i.events.iter().find_map(|event| {
-                    if let Event::Screenshot { image, .. } = event {
-                        Some(image.clone())
-                    } else {
-                        None
-                    }
-                })
-            }) else {
-                return;
+            let panel = match self.stage {
+                Stage::Picker => {
+                    ensure!(model.picker.is_some(), "File picker closed unexpectedly");
+                    Some(Panel::Main)
+                }
+                Stage::Running => Some(Panel::Running),
+                Stage::Settings => Some(Panel::Settings),
+                Stage::Guide => Some(Panel::Guide),
+                Stage::Setup => Some(Panel::Setup),
+                Stage::Advanced => Some(Panel::Options),
+                _ => None,
             };
-            let data: Vec<_> = shot
-                .pixels
-                .iter()
-                .flat_map(|pixel| pixel.to_array())
-                .collect();
-            image::save_buffer(
-                model.folder.join(format!("{:?}.png", self.stage)),
-                &data,
-                shot.width() as u32,
-                shot.height() as u32,
-                image::ColorType::Rgba8,
-            )
-            .unwrap();
+            let mut name = format!("{:?}", self.stage);
+            if let Some(panel) = panel {
+                ensure!(model.panel == panel, "{name} panel closed unexpectedly");
+                match model.theme {
+                    Theme::ButterYellow => {}
+                    Theme::Dark => name.push_str("Dark"),
+                    Theme::Light => name.push_str("Light"),
+                }
+            }
+            let shot = window
+                .render_to_image()
+                .context("Capturing the GPUI scene")?;
+            let dimensions = shot.size();
+            save_bgra(
+                &model.folder.join(format!("{name}.png")),
+                shot.into_bytes(),
+                dimensions.width.into(),
+                dimensions.height.into(),
+            )?;
             writeln!(
                 self.file,
-                "{:?}  {}  {} samples  {:.2} FPS  {:.3} ms wait",
-                self.stage,
+                "{name}  {}  {} samples  {:.2} FPS  {:.3} ms wait",
                 model.active.title(),
                 n,
                 model.frames.fps,
                 model.frames.mean_wait_ms
-            )
-            .unwrap();
+            )?;
             self.capturing = false;
             self.since = Instant::now();
             self.last_report = 0;
+            // Keep the same dialog open across the live appearance changes.
+            if panel.is_some() {
+                let next = match model.theme {
+                    Theme::ButterYellow => Theme::Dark,
+                    Theme::Dark => Theme::Light,
+                    Theme::Light => Theme::ButterYellow,
+                };
+                model.set_theme(next);
+                ensure!(model.theme == next);
+                if next != Theme::ButterYellow {
+                    return Ok(());
+                }
+            }
+
             self.stage = match self.stage {
                 Stage::Idle => {
+                    ensure!(model.theme == Theme::ButterYellow);
+                    model.choose_game_in(Some(&model.folder.join("game")));
+                    Stage::Picker
+                }
+                Stage::Picker => {
+                    model.picker = None;
+                    model.panel = Panel::Running;
+                    model.running_games.clear();
+                    Stage::Running
+                }
+                Stage::Running => {
+                    model.close_panel();
                     model.panel = Panel::Settings;
                     Stage::Settings
                 }
@@ -158,28 +208,34 @@ impl Run {
                 Stage::Guide => {
                     model.close_panel();
                     model.add_game(&model.folder.join("game/LocalGraphicsTest.exe"));
-                    assert!(!model.profile().enabled);
-                    assert_eq!(model.setup.as_ref().unwrap().bits(), 64);
-                    assert!(model.setup_error.is_none() && !model.running());
+                    ensure!(!model.profile().enabled);
+                    ensure!(model.setup.as_ref().context("Missing game setup")?.bits() == 64);
+                    ensure!(model.setup_error.is_none() && !model.running());
                     Stage::Setup
                 }
                 Stage::Setup => {
                     model.open_options();
-                    assert!(!model.auto_generation());
+                    ensure!(!model.auto_generation());
                     model.choose_generation(false, 2);
                     Stage::Advanced
                 }
                 Stage::Advanced => {
                     use buttercap_controller::AddonStatus;
-                    assert_eq!(model.addon.as_ref().unwrap().status(), AddonStatus::Ready);
-                    model.change_addon();
-                    assert_eq!(
-                        model.addon.as_ref().unwrap().status(),
-                        AddonStatus::Installed
+                    ensure!(
+                        model.addon.as_ref().context("Missing add-on")?.status()
+                            == AddonStatus::Ready
                     );
                     model.change_addon();
-                    assert_eq!(model.addon.as_ref().unwrap().status(), AddonStatus::Ready);
-                    assert_eq!(model.manual_multiplier(), 2);
+                    ensure!(
+                        model.addon.as_ref().context("Missing add-on")?.status()
+                            == AddonStatus::Installed
+                    );
+                    model.change_addon();
+                    ensure!(
+                        model.addon.as_ref().context("Missing add-on")?.status()
+                            == AddonStatus::Ready
+                    );
+                    ensure!(model.manual_multiplier() == 2);
                     model.choose_generation(false, 1);
                     model.setup_game();
                     model.choose_mode(LaunchMode::GodotLimit);
@@ -187,24 +243,21 @@ impl Run {
                     Stage::GameOption
                 }
                 Stage::GameOption => {
-                    assert_eq!(model.mode(), LaunchMode::GodotLimit);
-                    assert!(!model.running());
+                    ensure!(model.mode() == LaunchMode::GodotLimit);
+                    ensure!(!model.running());
                     model.choose_mode(LaunchMode::Vulkan);
                     self.renderer = Some(
                         model
                             .launch_game()
-                            .expect("Failed to launch our Vulkan renderer"),
+                            .context("Failed to launch our Vulkan renderer")?,
                     );
-                    assert!(model.launch_game().is_none());
-                    assert!(model.panel == Panel::Main && model.running());
+                    ensure!(model.launch_game().is_none());
+                    ensure!(model.panel == Panel::Main && model.running());
                     Stage::Game
                 }
                 Stage::Game => {
-                    assert_eq!(
-                        model.active.session.as_ref().unwrap().source,
-                        FrameSource::VulkanLayer
-                    );
-                    assert!(
+                    ensure!(session(model)?.source == FrameSource::VulkanLayer);
+                    ensure!(
                         (22.5..31.3).contains(&model.frames.fps) && model.frames.mean_wait_ms > 0.
                     );
                     model.open_options();
@@ -212,99 +265,105 @@ impl Run {
                     Stage::AutoGeneration
                 }
                 Stage::AutoGeneration => {
-                    assert!(model.auto_generation() && model.setup_error.is_none());
+                    ensure!(model.auto_generation() && model.setup_error.is_none());
                     let saved = Book::open(&model.folder);
-                    assert!(saved.auto_frame_generation(&model.active.path));
-                    assert_eq!(saved.multiplier(&model.active.path), 1);
+                    ensure!(saved.auto_frame_generation(&model.active.path));
+                    ensure!(saved.multiplier(&model.active.path) == 1);
                     // The fixture has no SDK factor. Check the session's actual
                     // automatic selection without assuming a driver profile.
-                    let reading = model.active.session.as_ref().unwrap().read(30_000);
-                    assert_eq!(reading.automatic_multiplier, Some(model.multiplier()));
-                    assert_eq!(model.profile().request(), 30_000);
+                    let reading = session(model)?.read(30_000);
+                    ensure!(reading.automatic_multiplier == Some(model.multiplier()));
+                    ensure!(model.profile().request() == 30_000);
                     model.choose_generation(false, 2);
-                    assert!(model.setup_error.is_none());
+                    ensure!(model.setup_error.is_none());
                     model.close_panel();
                     Stage::ManualGeneration
                 }
                 Stage::ManualGeneration => {
-                    assert!(!model.auto_generation());
+                    ensure!(!model.auto_generation());
                     let saved = Book::open(&model.folder);
-                    assert!(!saved.auto_frame_generation(&model.active.path));
-                    assert_eq!(saved.multiplier(&model.active.path), 2);
-                    assert_eq!(model.profile().request(), 30_000);
-                    assert_eq!(model.base_request(), 15_000);
-                    let reading = model.active.session.as_ref().unwrap().read(30_000);
-                    assert_eq!(reading.automatic_multiplier, None);
+                    ensure!(!saved.auto_frame_generation(&model.active.path));
+                    ensure!(saved.multiplier(&model.active.path) == 2);
+                    ensure!(model.profile().request() == 30_000);
+                    ensure!(model.base_request() == 15_000);
+                    let reading = session(model)?.read(30_000);
+                    ensure!(reading.automatic_multiplier.is_none());
                     // The fixture renders base frames only. Use the same
                     // tolerance as the initial 30 FPS run at half the rate.
-                    assert!(
+                    ensure!(
                         (22.5..31.3).contains(&(2. * model.frames.fps))
                             && model.frames.mean_wait_ms > 0.
                     );
-                    close_owned(self.renderer.unwrap(), "LocalGraphicsTest");
+                    close_owned(
+                        self.renderer.context("Missing Vulkan PID")?,
+                        "LocalGraphicsTest",
+                    )?;
                     model.add_game(&model.folder.join("dx/DirectXGame.exe"));
-                    assert!(!model.auto_generation());
-                    assert_eq!(model.manual_multiplier(), 1);
+                    ensure!(!model.auto_generation());
+                    ensure!(model.manual_multiplier() == 1);
                     model.choose_mode(LaunchMode::Integrated);
                     model.rate(30_000);
-                    assert!(!model.running() && model.setup_error.is_none());
+                    ensure!(!model.running() && model.setup_error.is_none());
                     Stage::Integrated
                 }
                 Stage::Integrated => {
                     self.directx = Some(
                         model
                             .launch_game()
-                            .expect("The integrated D3D12 renderer must launch"),
+                            .context("The integrated D3D12 renderer must launch")?,
                     );
                     Stage::DirectX
                 }
                 Stage::DirectX => {
-                    assert_eq!(
-                        model.active.session.as_ref().unwrap().source,
-                        FrameSource::Direct3D12Dll
-                    );
-                    assert!(
+                    ensure!(session(model)?.source == FrameSource::Direct3D12Dll);
+                    ensure!(
                         (22.5..31.3).contains(&model.frames.fps) && model.frames.mean_wait_ms > 0.
                     );
-                    close_owned(self.directx.unwrap(), "LocalGraphicsTest");
-                    assert!(!model.orbit_gl());
+                    close_owned(
+                        self.directx.context("Missing DirectX PID")?,
+                        "LocalGraphicsTest",
+                    )?;
+                    ensure!(!model.orbit_gl());
                     model.toggle_demo(owner);
                     Stage::Orbit
                 }
                 Stage::Orbit => {
-                    assert_eq!(
-                        model.active.session.as_ref().unwrap().source,
-                        FrameSource::Direct3D11Dll
-                    );
-                    assert!(model.active.demo && model.profile().request() == 117_000);
-                    assert!(n > 60 && model.frames.fps <= 121.68 && model.frames.mean_wait_ms > 0.);
-                    save_orbit(
-                        model.demo.as_ref().unwrap().id(),
-                        &model.folder.join("OrbitWindow.png"),
-                    );
+                    ensure!(session(model)?.source == FrameSource::Direct3D11Dll);
+                    ensure!(model.active.demo && model.profile().request() == 117_000);
+                    ensure!(n > 60 && model.frames.fps <= 121.68 && model.frames.mean_wait_ms > 0.);
+                    save_orbit(model, "OrbitWindow.png", Theme::ButterYellow)?;
+                    model.set_theme(Theme::Dark);
+                    Stage::Dark
+                }
+                Stage::Dark => {
+                    save_orbit(model, "OrbitWindowDark.png", Theme::Dark)?;
+                    model.set_theme(Theme::Light);
+                    Stage::Light
+                }
+                Stage::Light => {
+                    save_orbit(model, "OrbitWindowLight.png", Theme::Light)?;
                     model.freeze();
-                    assert!(model.frozen());
-                    let mut csv = fs::File::create(model.folder.join("Orbit.csv")).unwrap();
-                    model.write_csv(&mut csv).unwrap();
-                    model.theme = Theme::Dark;
-                    model.theme.apply(ctx);
-                    ctx.send_viewport_cmd(Window::InnerSize(vec2(684., 598.)));
+                    ensure!(model.frozen());
+                    let mut csv = fs::File::create(model.folder.join("Orbit.csv"))?;
+                    model.write_csv(&mut csv)?;
+                    model.set_theme(Theme::Dark);
+                    let [w, h] = crate::MIN_SIZE;
+                    window.resize(size(px(w), px(h)));
                     Stage::Frozen
                 }
                 Stage::Frozen => {
                     model.freeze();
-                    model.theme = Theme::Light;
-                    model.theme.apply(ctx);
-                    ctx.send_viewport_cmd(Window::InnerSize(vec2(794., 700.)));
+                    model.set_theme(Theme::Light);
+                    let [w, h] = crate::WINDOW_SIZE;
+                    window.resize(size(px(w), px(h)));
                     model.edit = "59.94".into();
                     model.commit_edit(true);
-                    assert_eq!(model.profile().request(), 59_940);
+                    ensure!(model.profile().request() == 59_940);
                     Stage::Fractional
                 }
                 Stage::Fractional => {
-                    assert!((43.0..62.4).contains(&model.frames.fps));
-                    model.theme = Theme::ButterYellow;
-                    model.theme.apply(ctx);
+                    ensure!((43.0..62.4).contains(&model.frames.fps));
+                    model.set_theme(Theme::ButterYellow);
                     model.set(buttercap_controller::Profile {
                         enabled: false,
                         ..model.profile()
@@ -312,33 +371,32 @@ impl Run {
                     Stage::Released
                 }
                 Stage::Released => {
-                    assert!(!model.profile().enabled && model.active.ceiling() == 144_000);
+                    ensure!(!model.profile().enabled && model.active.ceiling() == 144_000);
                     model.toggle_demo(owner);
                     Stage::SwitchRenderer
                 }
                 Stage::OpenGL => {
-                    assert_eq!(
-                        model.active.session.as_ref().unwrap().source,
-                        FrameSource::OpenGlDll
-                    );
-                    assert_eq!(model.active.ceiling(), 144_000);
-                    assert!(
+                    ensure!(session(model)?.source == FrameSource::OpenGlDll);
+                    ensure!(model.active.ceiling() == 144_000);
+                    ensure!(
                         (22.5..31.3).contains(&model.frames.fps) && model.frames.mean_wait_ms > 0.
                     );
-                    save_orbit(
-                        model.demo.as_ref().unwrap().id(),
-                        &model.folder.join("OpenGLWindow.png"),
-                    );
+                    save_orbit(model, "OpenGLWindow.png", Theme::ButterYellow)?;
+                    model.set_theme(Theme::Dark);
                     model.rate(59_940);
                     Stage::GlLive
                 }
                 Stage::GlLive => {
-                    assert!(model.active.demo && model.orbit_gl());
-                    assert_eq!(
-                        model.active.session.as_ref().unwrap().source,
-                        FrameSource::OpenGlDll
-                    );
-                    assert!((43.0..62.4).contains(&model.frames.fps));
+                    ensure!(model.active.demo && model.orbit_gl());
+                    ensure!(session(model)?.source == FrameSource::OpenGlDll);
+                    ensure!((43.0..62.4).contains(&model.frames.fps));
+                    save_orbit(model, "OpenGLWindowDark.png", Theme::Dark)?;
+                    model.set_theme(Theme::Light);
+                    Stage::GlLight
+                }
+                Stage::GlLight => {
+                    save_orbit(model, "OpenGLWindowLight.png", Theme::Light)?;
+                    model.set_theme(Theme::ButterYellow);
                     model.set(buttercap_controller::Profile {
                         enabled: false,
                         ..model.profile()
@@ -348,13 +406,15 @@ impl Run {
                 }
                 Stage::SwitchRenderer | Stage::Finish | Stage::Done => unreachable!(),
             };
-            return;
+            return Ok(());
         }
         if self.since.elapsed() < Duration::from_millis(280) {
-            return;
+            return Ok(());
         }
         let ready = match self.stage {
             Stage::Idle
+            | Stage::Picker
+            | Stage::Running
             | Stage::Settings
             | Stage::Guide
             | Stage::Setup
@@ -395,7 +455,10 @@ impl Run {
                     && n > 0
                     && self.since.elapsed().as_secs_f32() > 10.8
             }
-            Stage::Frozen => model.frozen() && ctx.content_rect().width() < 700.,
+            Stage::Dark | Stage::Light => model.applied && model.receiving && n > 60,
+            Stage::Frozen => {
+                model.frozen() && window.viewport_size().width < px(crate::MIN_SIZE[0] + 2.)
+            }
             Stage::Fractional | Stage::Released => model.receiving && model.applied && n > 49,
             Stage::SwitchRenderer => {
                 if model.demo.is_none() && model.active.session.is_none() {
@@ -407,31 +470,33 @@ impl Run {
                 }
                 false
             }
-            Stage::OpenGL | Stage::GlLive => {
+            Stage::OpenGL | Stage::GlLive | Stage::GlLight => {
                 model.active.demo && model.applied && model.receiving && n > 49
             }
             Stage::Done => false,
             Stage::Finish => {
                 if model.demo.is_none()
                     && !model.saving()
-                    && model.launch_finished(self.renderer.unwrap())
-                    && model.launch_finished(self.directx.unwrap())
+                    && model.launch_finished(self.renderer.context("Missing Vulkan PID")?)
+                    && model.launch_finished(self.directx.context("Missing DirectX PID")?)
                 {
-                    writeln!(self.file, "PASS").unwrap();
+                    writeln!(self.file, "PASS")?;
                     self.stage = Stage::Done;
-                    ctx.send_viewport_cmd(Window::Close);
                 }
                 false
             }
         };
-        if ready {
-            ctx.send_viewport_cmd(Window::Screenshot(Default::default()));
-            self.capturing = true;
-        }
+        // Request one redraw before reading back GPUI's last rendered scene.
+        self.capturing = ready;
+        Ok(())
     }
 }
 
-fn child_window(pid: u32, class: &str) -> HWND {
+fn session(model: &Controller) -> Result<&Session> {
+    model.active.session.as_deref().context("Missing session")
+}
+
+fn child_window(pid: u32, class: &str) -> Result<HWND> {
     struct Search<'a> {
         pid: u32,
         class: &'a str,
@@ -468,26 +533,43 @@ fn child_window(pid: u32, class: &str) -> HWND {
     unsafe {
         EnumWindows(Some(visit), std::ptr::addr_of_mut!(search) as LPARAM);
     }
-    assert!(!search.found.is_null(), "Missing test window {class}");
-    search.found
+    ensure!(!search.found.is_null(), "Missing test window {class}");
+    Ok(search.found)
 }
-fn close_owned(pid: u32, class: &str) {
-    let window = child_window(pid, class);
+
+fn close_owned(pid: u32, class: &str) -> Result<()> {
+    let window = child_window(pid, class)?;
     // SAFETY: Route the message only to the specified child and window class.
     unsafe {
-        PostMessageW(window, WM_CLOSE, 0, 0);
+        ensure!(
+            PostMessageW(window, WM_CLOSE, 0, 0) != 0,
+            "Failed to close {class}"
+        );
     }
+    Ok(())
 }
-fn save_orbit(pid: u32, path: &Path) {
-    let window = child_window(pid, "ButterCap.Motion");
+
+fn save_bgra(path: &Path, mut pixels: Vec<u8>, width: u32, height: u32) -> Result<()> {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::save_buffer(path, &pixels, width, height, image::ColorType::Rgba8)
+        .with_context(|| format!("Saving {}", path.display()))
+}
+
+fn save_orbit(model: &Controller, name: &str, theme: Theme) -> Result<()> {
+    ensure!(model.theme == theme, "{name} expected {theme:?}");
+    let pid = model.demo.as_ref().context("Missing Orbit process")?.id();
+    let window = child_window(pid, "ButterCap.Motion")?;
     // SAFETY: Capture only our Orbit child, never the desktop or another app.
     // Read the DIB before restoring the original bitmap and freeing all GDI objects.
-    unsafe {
+    let (mut pixels, w, h) = unsafe {
         let mut bounds = RECT::default();
-        assert_ne!(GetClientRect(window, &mut bounds), 0);
+        ensure!(GetClientRect(window, &mut bounds) != 0);
         let (w, h) = (bounds.right, bounds.bottom);
-        assert!(w > 0 && h > 0 && w <= 4096 && h <= 4096);
+        ensure!(w > 0 && h > 0 && w <= 4096 && h <= 4096);
         let dc = CreateCompatibleDC(std::ptr::null_mut());
+        ensure!(!dc.is_null(), "Creating the Orbit capture DC failed");
         let mut bits = std::ptr::null_mut();
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -509,20 +591,41 @@ fn save_orbit(pid: u32, path: &Path) {
             std::ptr::null_mut(),
             0,
         );
-        assert!(!bitmap.is_null() && !bits.is_null());
-        let old = SelectObject(dc, bitmap);
-        let ok = PrintWindow(window, dc, 3);
-        GdiFlush();
-        let mut pixels =
-            std::slice::from_raw_parts(bits.cast::<u8>(), (w * h * 4) as usize).to_vec();
-        SelectObject(dc, old);
-        DeleteObject(bitmap);
-        DeleteDC(dc);
-        assert_ne!(ok, 0);
-        for p in pixels.as_chunks_mut::<4>().0 {
-            p.swap(0, 2);
-            p[3] = 255;
+        let old = if bitmap.is_null() {
+            std::ptr::null_mut()
+        } else {
+            SelectObject(dc, bitmap)
+        };
+        let mut pixels = None;
+        if !old.is_null() {
+            if !bits.is_null() && PrintWindow(window, dc, 3) != 0 && GdiFlush() != 0 {
+                pixels = Some(
+                    std::slice::from_raw_parts(bits.cast::<u8>(), (w * h * 4) as usize).to_vec(),
+                );
+            }
+            SelectObject(dc, old);
         }
-        image::save_buffer(path, &pixels, w as u32, h as u32, image::ColorType::Rgba8).unwrap();
+        if !bitmap.is_null() {
+            DeleteObject(bitmap);
+        }
+        DeleteDC(dc);
+        (
+            pixels.context("Capturing Orbit's client area failed")?,
+            w,
+            h,
+        )
+    };
+    for p in pixels.as_chunks_mut::<4>().0 {
+        p[3] = 255;
     }
+    // This point sits on the unobstructed canvas for both Orbit renderers.
+    let [b, g, r, _] = pixels.as_chunks::<4>().0[((h / 2) * w + w / 8) as usize];
+    let actual = u32::from_be_bytes([0, r, g, b]);
+    let expected = theme.colors().canvas;
+    save_bgra(&model.folder.join(name), pixels, w as u32, h as u32)?;
+    ensure!(
+        actual == expected,
+        "{name} canvas was #{actual:06x}, expected #{expected:06x} for {theme:?}"
+    );
+    Ok(())
 }

@@ -6,6 +6,7 @@ mod captions;
 mod opengl;
 mod scene;
 
+use appearance::{ORBIT_THEME_MESSAGE, Theme};
 use buttercap_present::{DirectX, OpenGl};
 use scene::{HEIGHT, WIDTH};
 use std::cell::Cell;
@@ -13,7 +14,10 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::ExitCode;
 use std::time::Instant;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
@@ -24,7 +28,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Error, HSTRING, PCWSTR, Result, w};
+use windows::core::{Error, PCWSTR, Result, w};
 
 const CEILING: u32 = 144_000;
 
@@ -33,6 +37,34 @@ const CEILING: u32 = 144_000;
 thread_local! {
     static PAUSED: Cell<bool> = const { Cell::new(false) };
     static REDRAW: Cell<bool> = const { Cell::new(true) };
+    static THEME: Cell<Theme> = const { Cell::new(Theme::ButterYellow) };
+}
+
+fn apply_theme(window: HWND, theme: Theme) {
+    THEME.set(theme);
+    REDRAW.set(true);
+    let c = theme.colors();
+    // DWM takes 0x00BBGGRR. Older versions ignore unsupported attributes.
+    let bgr = |rgb: u32| rgb.swap_bytes() >> 8;
+    for (key, value) in [
+        (
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            u32::from(theme == Theme::Dark),
+        ),
+        (DWMWA_CAPTION_COLOR, bgr(c.bar)),
+        (DWMWA_TEXT_COLOR, bgr(c.text)),
+        (DWMWA_BORDER_COLOR, bgr(c.edge)),
+    ] {
+        // SAFETY: All four attributes use a 32-bit value, copied synchronously.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                window,
+                key,
+                (&value as *const u32).cast(),
+                size_of::<u32>() as u32,
+            );
+        }
+    }
 }
 
 unsafe extern "system" fn window_proc(
@@ -42,6 +74,14 @@ unsafe extern "system" fn window_proc(
     data: LPARAM,
 ) -> LRESULT {
     match message {
+        ORBIT_THEME_MESSAGE => {
+            if let Some(theme) = Theme::from_code(key.0)
+                && THEME.get() != theme
+            {
+                apply_theme(window, theme);
+            }
+            return LRESULT(0);
+        }
         WM_CLOSE | WM_DESTROY => {
             // Release the swap chain before destroying the window.
             unsafe { PostQuitMessage(0) };
@@ -126,10 +166,12 @@ impl Drop for Window {
 fn position(anchor: RECT, bounds: RECT, width: i32, height: i32) -> (i32, i32) {
     let right = anchor.right + 12;
     let left = anchor.left - 12 - width;
-    let x = if right + width > bounds.right && left >= bounds.left {
-        left
-    } else {
+    // When neither side fits, overlap the illustration on the left so the
+    // limit, presets and Stop demo button stay reachable on the right.
+    let x = if right + width <= bounds.right {
         right
+    } else {
+        left
     };
     (
         x.min(bounds.right - width).max(bounds.left),
@@ -194,19 +236,6 @@ impl Window {
                 Some(module),
                 None,
             )?;
-            // Per-window COLORREFs are BGR. Older versions of Windows may
-            // ignore these, in which case the system caption stays in place.
-            for (key, colour) in [
-                (DWMWA_CAPTION_COLOR, 0x41d4ffu32),
-                (DWMWA_TEXT_COLOR, 0x072638),
-            ] {
-                let _ = DwmSetWindowAttribute(
-                    window,
-                    key,
-                    (&colour as *const u32).cast(),
-                    size_of::<u32>() as u32,
-                );
-            }
             Ok(Self(window))
         }
     }
@@ -218,10 +247,8 @@ enum Renderer {
 }
 
 impl Renderer {
-    fn new(window: HWND, gl: bool) -> Result<Self> {
+    fn new(window: HWND, gl: bool, folder: &std::path::Path) -> Result<Self> {
         let failure = |err: std::io::Error| Error::new(E_FAIL, err.to_string());
-        let exe = std::env::current_exe().map_err(failure)?;
-        let folder = exe.parent().ok_or_else(|| Error::from_hresult(E_FAIL))?;
         // SAFETY: Only load the named, matching DLL in Orbit's trusted
         // application package. No path comes from a profile or the command line.
         if gl {
@@ -242,12 +269,13 @@ impl Renderer {
 
     fn frame(&mut self, window: HWND, elapsed: f64, limit: u32) -> Result<u32> {
         let redraw = REDRAW.replace(false);
+        let colors = THEME.get().colors();
         match self {
             Self::Dx(scene, dll) => {
                 if redraw {
                     scene.match_window(window)?;
                 }
-                scene.draw(elapsed, limit, PAUSED.get())?;
+                scene.draw(elapsed, limit, PAUSED.get(), &colors)?;
                 scene.present(dll)?;
                 Ok(dll.last_limit())
             }
@@ -255,7 +283,7 @@ impl Renderer {
                 if redraw {
                     scene.match_window()?;
                 }
-                scene.draw(elapsed, limit, PAUSED.get())?;
+                scene.draw(elapsed, limit, PAUSED.get(), &colors)?;
                 scene.present(dll)?;
                 Ok(dll.last_limit())
             }
@@ -263,9 +291,12 @@ impl Renderer {
     }
 }
 
-fn run(parent: Option<&Parent>, gl: bool) -> Result<()> {
+fn run(parent: Option<&Parent>, gl: bool, theme: Option<Theme>) -> Result<()> {
+    let exe = std::env::current_exe().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    let folder = exe.parent().ok_or_else(|| Error::from_hresult(E_FAIL))?;
     let window = Window::new(parent)?;
-    let mut renderer = Renderer::new(window.0, gl)?;
+    apply_theme(window.0, theme.unwrap_or_else(|| Theme::load(folder)));
+    let mut renderer = Renderer::new(window.0, gl, folder)?;
     let signal = parent.map(|p| [HANDLE(p.process.as_raw_handle())]);
     unsafe {
         let _ = ShowWindow(window.0, SW_SHOWNOACTIVATE);
@@ -310,24 +341,40 @@ fn run(parent: Option<&Parent>, gl: bool) -> Result<()> {
     }
 }
 
+// The controller supplies its current theme even if saving it failed. A
+// standalone launch and earlier controllers fall back to the portable file.
+fn options(
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<(bool, Option<Theme>, Option<Parent>)> {
+    let mut args = args.peekable();
+    let gl = args.next_if(|arg| arg == "--opengl").is_some();
+    let theme = if args.next_if(|arg| arg == "--theme").is_some() {
+        let selected = args
+            .next()
+            .and_then(|s| s.to_str()?.parse().ok())
+            .and_then(Theme::from_code)
+            .ok_or_else(|| Error::new(E_INVALIDARG, "Expected --theme <theme number>"))?;
+        Some(selected)
+    } else {
+        None
+    };
+    Ok((gl, theme, Parent::from_command_line(args)?))
+}
+
 fn main() -> ExitCode {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let mut args = std::env::args_os().skip(1).peekable();
-    let gl = args.next_if(|arg| arg == "--opengl").is_some();
-    let Ok(parent) = Parent::from_command_line(args) else {
+    let Ok((gl, theme, parent)) = options(std::env::args_os().skip(1)) else {
         return ExitCode::FAILURE;
     };
-    if let Err(error) = run(parent.as_ref(), gl) {
+    if let Err(error) = run(parent.as_ref(), gl, theme) {
         // A parent controller reports a failed child exit itself.
         if parent.is_none() {
-            let text = HSTRING::from(format!(
+            let text = format!(
                 "Orbit could not start. Check the matching graphics DLL and renderer.\n{error}"
-            ));
-            unsafe {
-                MessageBoxW(None, &text, w!("ButterCap demo"), MB_ICONERROR);
-            }
+            );
+            appearance::alert("ButterCap demo", &text);
         }
         return ExitCode::FAILURE;
     }
@@ -337,6 +384,22 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_argument_is_optional_and_validated_for_both_renderers() {
+        let parse = |args: &[&str]| options(args.iter().map(std::ffi::OsString::from));
+        assert!(matches!(parse(&[]), Ok((false, None, None))));
+        assert!(matches!(parse(&["--opengl"]), Ok((true, None, None))));
+        for theme in Theme::ALL {
+            let code = (theme as usize).to_string();
+            assert_eq!(parse(&["--theme", &code]).unwrap().1, Some(theme));
+            let (gl, selected, _) = parse(&["--opengl", "--theme", &code]).unwrap();
+            assert!(gl && selected == Some(theme));
+        }
+        assert!(parse(&["--theme"]).is_err());
+        assert!(parse(&["--theme", "0"]).is_err());
+        assert!(parse(&["--theme", "--beside"]).is_err());
+    }
 
     #[test]
     fn demo_placement_prefers_beside_and_stays_on_screen() {
@@ -353,6 +416,9 @@ mod tests {
             bottom: 710,
         };
         assert_eq!(position(anchor, bounds, 600, 400), (-948, 10));
+        anchor.left = -1500;
+        anchor.right = -420;
+        assert_eq!(position(anchor, bounds, 600, 400), (-1920, 10));
         anchor.right = -20;
         anchor.left = -810;
         anchor.top = 900;

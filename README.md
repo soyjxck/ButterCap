@@ -19,16 +19,20 @@
   <img src="docs/ButterCap.png" width="760" alt="ButterCap showing ten seconds of frame times in the Orbit demo, with a 117 FPS cap and an 8.55 ms target">
 </picture>
 
+[Butter Yellow](docs/ButterCap.png) · [Dark](docs/ButterCapDark.png) · [Light](docs/ButterCapLight.png)
+
 </div>
 
-ButterCap is a portable frame limiter for Windows. Choose a preset or type a rate like **59.94 FPS**. The live graph shows the last ten seconds of frame times, so you can spot a hitch even when the average FPS looks steady.
+ButterCap is a portable frame limiter for Windows. Choose a preset or click the large FPS number to type a rate like **59.94**. The live graph shows the last ten seconds of frame times, so you can spot a hitch even when the average FPS looks steady.
 
 It runs without RTSS, ReShade or .NET and leaves your graphics driver settings alone.
+
+Choose **Theme** to switch between **Butter Yellow**, [**Dark**](docs/ButterCapDark.png) and [**Light**](docs/ButterCapLight.png). The setting also applies to dialogs, the file browser, the tray menu and Orbit.
 
 ## Try it with Orbit
 
 1. Download the ZIP ending in `-win-x64.zip` from the [latest release](https://github.com/soyjxck/ButterCap/releases/latest). Extract the whole folder somewhere writable and open **ButterCap.exe**.
-2. Select **Orbit demo** and click **Start demo**. The arrow beside the button lets you choose Direct3D 11 or OpenGL.
+2. Open **Game profiles**, select **Orbit demo** and click **Start demo**. The arrow beside the button lets you choose Direct3D 11 or OpenGL.
 3. Select **60 FPS** and look for a line near **16.67 ms**. Switch to **117 FPS**, a preset for 120 Hz displays, and the target moves to **8.55 ms**.
 4. Hover over the graph to inspect a frame. **Freeze** holds the view while the demo keeps running. Press <kbd>Ctrl</kbd> + <kbd>S</kbd> to save the visible samples as CSV.
 
@@ -36,7 +40,7 @@ It runs without RTSS, ReShade or .NET and leaves your graphics driver settings a
   <img src="docs/Orbit.png" width="460" alt="Orbit demo with three markers moving around a dial at a 117 FPS cap">
 </p>
 
-**Off** releases ButterCap’s limit. Orbit still has its own 144 FPS ceiling. Games can also have a lower limit of their own.
+Turn off **Frame limit** to release ButterCap’s limit. Orbit still has its own 144 FPS ceiling. Games can also have a lower limit of their own.
 
 ## Control a game from the desktop
 
@@ -76,7 +80,7 @@ rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
 cargo xtask build
 ```
 
-Open `artifacts\ButterCap\ButterCap.exe`. Cargo uses one build job by default.
+Open `artifacts\ButterCap\ButterCap.exe`. Cargo uses one build job by default. The desktop uses [GPUI v0.3.0-hibiki.1](https://github.com/soyjxck/gpui/releases/tag/v0.3.0-hibiki.1) with the Direct3D 11 Windows backend. Cargo fetches the pinned Git dependencies on the first build.
 
 <details>
 <summary><strong>Developer commands and packaging</strong></summary>

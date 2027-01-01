@@ -4,7 +4,7 @@ ButterCap runs on Windows x64. Extract the complete ZIP to a folder you can writ
 
 ## Settings and shortcuts
 
-Open **Settings** with the sliders icon next to Theme or press **Ctrl+,**. ButterCap saves your choices in `ButterCap.settings.json`. Language changes take effect immediately. The dashboard, main controls and tray have 32 language choices, including Malay. Longer instructions, diagnostic messages and some dynamic labels remain in English. Windows needs a font for the chosen script.
+Open **Settings** with the gear beside **Theme** or press **Ctrl+,**. ButterCap saves your choices in `ButterCap.settings.json`. Language changes take effect immediately. The dashboard, main controls and tray have 32 language choices, including Malay. Longer instructions, diagnostic messages and some dynamic labels remain in English. Windows needs a font for the chosen script.
 
 - **Always on top** pins the dashboard above ordinary windows. Exclusive fullscreen can cover it.
 - **Minimize to tray** keeps the controller running in the notification area. Open the icon to restore it, or right-click to adjust the selected limit, pin the dashboard or quit. Closing the window exits.
@@ -33,13 +33,17 @@ To check your setup, select a game on the dashboard, tap up once and confirm the
 
 ## Appearance
 
-Open **Theme** in the title bar to switch between **Butter Yellow**, **Light** and **Dark**. Butter Yellow is the default. The controller saves your choice in `ButterCap.theme` beside the app, independently of game profiles. The Orbit renderer keeps its own yellow palette.
+Open **Game profiles** in the title bar or click the large application name to switch between saved games, connected processes and Orbit. At narrow window sizes, the grid, gamepad and plus icons open **Game profiles**, **Attach** and **Add game**.
+
+Open **Theme** in the title bar to switch between **Butter Yellow**, **Light** and **Dark**. Butter Yellow is the default. The controller saves your choice in `ButterCap.theme` beside the app, independently of game profiles. The dial moves while frames arrive from the selected application. The app applies the same palette to menus, dialogs, tooltips, tray commands and the running Orbit demo, including when you switch themes during a test.
+
+**Choosing files.** Use the built-in file browser for games, launchers, shortcuts and CSV exports. You can paste a path, use the arrow keys to select a file, press **Enter** to open it or **Esc** to cancel. Choose **Windows…** to switch to the system file dialog, which uses your Windows appearance settings.
 
 ## Updates
 
 Open **Guide** using the question mark in the title bar or press **F1**. A complete Windows build checks for a newer stable [GitHub release](https://github.com/soyjxck/ButterCap/releases/latest) on startup. Turn off **Check on startup** for manual checks only. The preference lives in `ButterCap.updates`. The check contacts GitHub without uploading game profiles or frame data.
 
-1. Choose **Check for updates** to check manually. A green dot on the question mark indicates a newer version. Hover over the button to see **Update**.
+1. Choose **Check for updates** to check manually. A dot beside the question mark indicates a newer version.
 2. Select **Download update**. ButterCap checks the size and SHA-256 digest against GitHub’s release metadata, then verifies the ZIP's project signature with its built-in public key. Closing the app before installation discards the download.
 3. Close Orbit and connected games. Remove any installed ButterCap ReShade add-on first. If you installed a managed DXGI proxy, use **Remove proxy** in the original version before upgrading. See [removal and recovery](#troubleshooting-and-removal).
 4. Choose **Install & restart**. ButterCap closes and a helper replaces the files from the Windows ZIP, then reopens the app. The previous build stays in a `ButterCap-backup-…` folder. Profiles, theme preferences and CSV exports stay in the active folder. If an update stops partway through, the next startup checks the saved recovery record and restores the previous package when needed. Keep the backup and recovery record until that succeeds. The helper and downloaded ZIP remain in a `.buttercap-worker-…` folder.
@@ -56,7 +60,7 @@ With the Orbit window focused, **Space** pauses or resumes it and **Esc** closes
 
 When **Detected** appears on your dashboard, use **Attach** beside the game to connect to the identified process. Check that the executable and PID match the game first.
 
-Choose **Attach** in the title bar, double-click the bottom status bar or press **Ctrl+R** to select a different game. ButterCap lists connected games, visible open applications and Steam titles. The number on the button counts the entries. The list updates automatically.
+Choose **Attach** in the title bar, double-click the status above the application name or the time axis under the graph or press **Ctrl+R** to select a different game. ButterCap lists connected games, visible open applications and Steam titles. The number on the button counts the entries. The list updates automatically.
 
 | What you see | What you can do |
 | --- | --- |
@@ -173,7 +177,7 @@ These requests can work regardless of the game’s graphics API. Packaged Unreal
 ## Set a live rate
 
 - **Presets** immediately enable 30, 60, 90, 117, 120 or 144 FPS. Click the number field to enter **10–1000 FPS** with up to three decimals, such as **59.94** or **23,976**. Press Enter to apply or Esc to discard the edit. The plus and minus controls change the rate by one FPS. Hold to repeat.
-- **Off** releases ButterCap’s requested limit and keeps the saved number. The game’s own limits, rendering time, display synchronization and SDK ceilings still apply. A cap cannot make a slow game run faster.
+- Turning off the **Frame limit** switch releases ButterCap’s requested limit and keeps the saved number. The game’s own limits, rendering time, display synchronization and SDK ceilings still apply. A cap cannot make a slow game run faster.
 - **Profiles** are keyed by full executable path. The application selector lists connected processes and saved profiles. Attached instances of one EXE share a limit and have separate measurements. Switching the graph to another application leaves previously enabled profiles running.
 - **Closing ButterCap** releases a live limit after the local connection closes. An SDK client can keep its own ceiling. Launch ButterCap again to reconnect to a running renderer that already loaded ButterCap.
 
@@ -190,7 +194,9 @@ The graph covers the last ten seconds of **CPU-side frame intervals**. The nativ
 | Longest | Largest single interval in the window |
 | Average wait | Time per interval spent waiting inside ButterCap, included in the frame time |
 
-Hover over the trace for an individual interval and wait. **Freeze** holds the visible samples while pacing and data collection continue. If the game exits, the frozen capture stays available for export. **Resume** returns to the current window. **Clear history** starts a new view. Switching applications also ends the freeze.
+Hover over the FPS readout beside the graph or tab to it to see the longest interval. Hover over the status above the application name for the sample count and average wait.
+
+Hover over the trace for an individual interval and wait. **Freeze** holds the visible samples while pacing and data collection continue. With the graph frozen, tab to the trace and use **Left** or **Right** to step through individual frames. **Home** and **End** jump to the oldest and newest samples. If the game exits, the frozen capture stays available for export. **Resume** returns to the current window. **Clear history** starts a new view. Switching applications also ends the freeze.
 
 **Export CSV** saves the currently displayed samples in chronological order, including the requested limit, app ceiling and any dropped intervals. Frozen captures retain the limits in effect when you froze the graph. Zero in a rate column means that particular limit was off.
 

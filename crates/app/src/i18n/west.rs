@@ -73,6 +73,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Installiere vor dem Start den verwalteten DXGI-Proxy für diese EXE.",
             "|Entpacke die gesamte ZIP-Datei. Die passende Vulkan-Schicht fehlt oder ist ungültig.",
             "|Lege ButterCap in einem Ordner ohne Semikolon ab.",
+            "|Spielprofile",
         ),
     ),
     (
@@ -148,6 +149,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Installeer vóór het starten de beheerde DXGI-proxy voor deze EXE.",
             "|Pak het hele ZIP-bestand uit. De vereiste Vulkan-laag ontbreekt of is ongeldig.",
             "|Plaats ButterCap in een map zonder puntkomma’s.",
+            "|Spelprofielen",
         ),
     ),
     (
@@ -223,6 +225,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Installer den administrerede DXGI-proxy til denne EXE før start.",
             "|Pak hele ZIP-filen ud. Det krævede Vulkan-lag mangler eller er ugyldigt.",
             "|Læg ButterCap i en mappe uden semikolon.",
+            "|Spilprofiler",
         ),
     ),
     (
@@ -298,6 +301,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Installer den administrerte DXGI-proxyen for denne EXE-filen før start.",
             "|Pakk ut hele ZIP-filen. Riktig Vulkan-lag mangler eller er ugyldig.",
             "|Legg ButterCap i en mappe uten semikolon.",
+            "|Spillprofiler",
         ),
     ),
     (
@@ -373,6 +377,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Installera den hanterade DXGI-proxyn för denna EXE före start.",
             "|Packa upp hela ZIP-filen. Rätt Vulkan-lager saknas eller är ogiltigt.",
             "|Lägg ButterCap i en mapp utan semikolon.",
+            "|Spelprofiler",
         ),
     ),
     (
@@ -448,6 +453,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Asenna tämän EXE-tiedoston hallittu DXGI-välitys ennen käynnistystä.",
             "|Pura koko ZIP-paketti. Oikea Vulkan-kerros puuttuu tai on virheellinen.",
             "|Sijoita ButterCap kansioon, jonka nimessä ei ole puolipisteitä.",
+            "|Peliprofiilit",
         ),
     ),
     (
@@ -523,6 +529,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Instala el proxy DXGI gestionado para este EXE antes de iniciar el juego.",
             "|Extrae todo el ZIP. La capa de Vulkan necesaria falta o no es válida.",
             "|Coloca ButterCap en una carpeta sin punto y coma.",
+            "|Perfiles de juego",
         ),
     ),
     (
@@ -598,6 +605,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Instala el proxy DXGI administrado para este EXE antes de iniciar el juego.",
             "|Extrae todo el ZIP. La capa de Vulkan necesaria falta o no es válida.",
             "|Coloca ButterCap en una carpeta sin punto y coma.",
+            "|Perfiles de juego",
         ),
     ),
     (
@@ -673,6 +681,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Instala o proxy DXGI gerido para este EXE antes de iniciar.",
             "|Extrai todo o ZIP. A camada Vulkan necessária não existe ou é inválida.",
             "|Coloca o ButterCap numa pasta sem pontos e vírgulas.",
+            "|Perfis de jogo",
         ),
     ),
     (
@@ -748,6 +757,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Instale o proxy DXGI gerenciado para este EXE antes de iniciar.",
             "|Extraia todo o ZIP. A camada Vulkan necessária está ausente ou é inválida.",
             "|Coloque o ButterCap em uma pasta sem ponto e vírgula.",
+            "|Perfis de jogo",
         ),
     ),
     (
@@ -823,6 +833,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Installez le proxy DXGI géré pour cet EXE avant le lancement.",
             "|Extrayez tout le ZIP. La couche Vulkan requise est absente ou invalide.",
             "|Placez ButterCap dans un dossier sans point-virgule.",
+            "|Profils de jeu",
         ),
     ),
     (
@@ -898,6 +909,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Installa il proxy DXGI gestito per questo EXE prima dell’avvio.",
             "|Estrai tutto lo ZIP. Il livello Vulkan richiesto manca o non è valido.",
             "|Sposta ButterCap in una cartella senza punti e virgola.",
+            "|Profili di gioco",
         ),
     ),
 ];

@@ -1,6 +1,7 @@
 //! The same Orbit dial rendered with a real double-buffered Windows GL
 //! context. The application explicitly hands its one swap to ButterCap.
-use crate::scene::{CENTRE, Dial, HEIGHT, INK, SUBTLE, WIDTH, point};
+use crate::scene::{CENTRE, Dial, HEIGHT, WIDTH};
+use appearance::Colors;
 use buttercap_present::OpenGl;
 use windows::{
     Win32::{
@@ -85,7 +86,6 @@ impl Scene {
             SetPixelFormat(dc, index, &format)?;
             scene.gl = wglCreateContext(dc)?;
             wglMakeCurrent(dc, scene.gl)?;
-            glClearColor(1., 231. / 255., 130. / 255., 1.);
             glEnable(GL_BLEND);
             glEnable(GL_LINE_SMOOTH);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -147,7 +147,7 @@ impl Scene {
         }
     }
 
-    fn captions(&mut self, limit: u32, paused: bool) -> Result<()> {
+    fn captions(&mut self, limit: u32, paused: bool, c: &Colors) -> Result<()> {
         if self.last != Some((limit, paused)) {
             let atlas = crate::captions::draw((self.width, self.height), limit, paused)?;
             upload(self.textures[0], atlas.width, 2 * atlas.row, &atlas.alpha);
@@ -155,27 +155,29 @@ impl Scene {
             self.strip = atlas.row as f32 * HEIGHT / self.height as f32;
             self.last = Some((limit, paused));
         }
-        // Draw each row with one texel per physical window pixel.
-        for (start, y) in [(0., 15.), (0.5, 282.)] {
+        // The atlas contains coverage only. Reuse it on a theme change.
+        for (start, y, ink) in [(0., 15., c.text), (0.5, 282., c.secondary)] {
             let pixel = HEIGHT / self.height as f32;
             let y = (y / pixel).round() * pixel;
             textured(
                 self.textures[0],
                 [0., y, WIDTH, y + self.strip],
                 [0., start, self.uv, start + 0.5],
-                INK,
+                ink,
                 1.,
             );
         }
         Ok(())
     }
 
-    pub fn draw(&mut self, elapsed: f64, limit: u32, paused: bool) -> Result<()> {
+    pub fn draw(&mut self, elapsed: f64, limit: u32, paused: bool, c: &Colors) -> Result<()> {
+        let channel = |shift| ((c.canvas >> shift) & 255u32) as f32 / 255.;
         unsafe {
+            glClearColor(channel(16), channel(8), channel(0), 1.);
             glClear(GL_COLOR_BUFFER_BIT);
         }
-        self.plot(elapsed);
-        self.captions(limit, paused)?;
+        self.plot(elapsed, c);
+        self.captions(limit, paused, c)?;
         if unsafe { glGetError() } != GL_NO_ERROR {
             return Err(Error::new(E_FAIL, "OpenGL drawing failed"));
         }
@@ -265,11 +267,9 @@ impl Dial for Scene {
     fn ring(&self, radius: f32, rgb: u32, alpha: f32) {
         self.circle(CENTRE, radius, rgb, alpha, RING);
     }
-    fn tick(&self, angle: f32, major: bool) {
-        let start = point(if major { 112. } else { 116. }, angle);
-        let end = point(119., angle);
+    fn tick(&self, start: Vector2, end: Vector2, rgb: u32) {
         unsafe {
-            colour(SUBTLE, if major { 0.9 } else { 0.42 });
+            colour(rgb, 1.);
             glBegin(GL_LINES);
             glVertex2f(start.X, start.Y);
             glVertex2f(end.X, end.Y);

@@ -73,6 +73,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|起動前にこの EXE 用の管理対象 DXGI プロキシを導入してください。",
             "|対応する Vulkan レイヤーがないか無効です。ZIP をすべて展開してください。",
             "|パスにセミコロンを含まないフォルダーに ButterCap を置いてください。",
+            "|ゲームプロファイル",
         ),
     ),
     (
@@ -148,6 +149,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|실행 전에 이 EXE용 관리형 DXGI 프록시를 설치하세요.",
             "|필요한 Vulkan 레이어가 없거나 잘못되었습니다. ZIP 파일 전체를 압축 해제하세요.",
             "|경로에 세미콜론이 없는 폴더에 ButterCap을 넣으세요.",
+            "|게임 프로필",
         ),
     ),
     (
@@ -223,6 +225,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|启动前，请为此 EXE 安装由 ButterCap 管理的 DXGI 代理。",
             "|所需的 Vulkan 层缺失或无效。请完整解压 ZIP 压缩包。",
             "|请将 ButterCap 放在路径不含分号的文件夹中。",
+            "|游戏配置",
         ),
     ),
     (
@@ -298,6 +301,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|啟動前，請為此 EXE 安裝由 ButterCap 管理的 DXGI 代理。",
             "|所需的 Vulkan 層遺失或無效。請完整解壓縮 ZIP 檔。",
             "|請將 ButterCap 放在路徑不含分號的資料夾中。",
+            "|遊戲設定檔",
         ),
     ),
     (
@@ -373,6 +377,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Перед запуском установите управляемый прокси DXGI для этого EXE.",
             "|Распакуйте весь ZIP-архив. Нужный слой Vulkan отсутствует или повреждён.",
             "|Поместите ButterCap в папку без точек с запятой в пути.",
+            "|Профили игр",
         ),
     ),
     (
@@ -448,6 +453,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Перед запуском установіть керований проксі DXGI для цього EXE.",
             "|Розпакуйте весь ZIP-архів. Потрібний шар Vulkan відсутній або недійсний.",
             "|Розмістіть ButterCap у папці без крапки з комою в шляху.",
+            "|Профілі ігор",
         ),
     ),
     (
@@ -523,6 +529,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Преди стартиране инсталирай управляваното DXGI прокси за този EXE.",
             "|Разархивирай целия ZIP файл. Нужният слой Vulkan липсва или е невалиден.",
             "|Постави ButterCap в папка без точка и запетая в пътя.",
+            "|Профили на игри",
         ),
     ),
     (
@@ -598,6 +605,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Před spuštěním nainstalujte spravovanou proxy DXGI pro tento EXE.",
             "|Rozbalte celý ZIP. Potřebná vrstva Vulkan chybí nebo je neplatná.",
             "|Umístěte ButterCap do složky bez středníku v cestě.",
+            "|Herní profily",
         ),
     ),
     (
@@ -673,6 +681,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Przed uruchomieniem zainstaluj zarządzany moduł proxy DXGI dla tego EXE.",
             "|Rozpakuj cały plik ZIP. Wymagana warstwa Vulkan jest nieprawidłowa lub jej brakuje.",
             "|Umieść ButterCap w folderze bez średnika w ścieżce.",
+            "|Profile gier",
         ),
     ),
     (
@@ -748,6 +757,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Indítás előtt telepítsd a kezelt DXGI-proxyt ehhez az EXE-hez.",
             "|Bontsd ki a teljes ZIP-et. A szükséges Vulkan-réteg hiányzik vagy hibás.",
             "|Tedd a ButterCapet olyan mappába, amelynek útvonalában nincs pontosvessző.",
+            "|Játékprofilok",
         ),
     ),
     (
@@ -823,6 +833,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|Başlatmadan önce bu EXE için yönetilen DXGI vekilini kurun.",
             "|ZIP’in tamamını çıkarın. Uygun Vulkan katmanı eksik veya geçersiz.",
             "|ButterCap’i yolunda noktalı virgül olmayan bir klasöre koyun.",
+            "|Oyun profilleri",
         ),
     ),
     (
@@ -898,6 +909,7 @@ pub const LANGS: &[(&str, &str, &str)] = &[
             "|ติดตั้งพร็อกซี DXGI ที่จัดการโดย ButterCap สำหรับ EXE นี้ก่อนเริ่มเกม",
             "|แตกไฟล์ ZIP ทั้งหมด เลเยอร์ Vulkan ที่ต้องใช้หายไปหรือไม่ถูกต้อง",
             "|วาง ButterCap ในโฟลเดอร์ที่ไม่มีเครื่องหมายอัฒภาค",
+            "|โปรไฟล์เกม",
         ),
     ),
 ];

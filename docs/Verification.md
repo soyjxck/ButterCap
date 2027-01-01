@@ -33,7 +33,7 @@ cargo xtask test
 - Windows shortcut creation and readback, profile changes and invalidated launch modes.
 - MSVC C++17 builds and runs `sdk/tests/latency.cpp` against the release C header. Test doubles cover vendor selection, the Reflex threshold and generation changes without requiring a GPU.
 - Saved launch methods, selection between two processes with the same executable and frozen CSV export after disconnection.
-- Simulated pointer and keyboard input through the real egui controls. Windows input is untouched.
+- Simulated pointer and keyboard input through GPUI with DirectWrite text and accessibility checks. The tests send events to a test window and leave the Windows cursor and keyboard alone.
 - An actual Windows pipe listener, SDK and add-on clients, controller restart, a stalled handshake and cleanup.
 - SDK requests above and below a local 60 FPS ceiling, a pre-input callback through the public DLL, changes between 3×, disabled and manual frame generation, and release of the remote limit when the host closes.
 
@@ -99,7 +99,7 @@ All four reported zero limiter wait after release. With integration disabled, ne
 
 ### Desktop checks
 
-**Desktop.** The verification build runs in a private folder. It opens Settings and Advanced, changes the frame multiplier and installs and removes the packaged add-on beside a test EXE. It checks that the local ReShade configuration stays unchanged. It launches a Vulkan renderer and an integrated Direct3D 12 renderer at 30 FPS through the controller, including a check for duplicate launches. During the Vulkan run it selects Auto, verifies the saved profile and switches to manual 2× while rendering. It checks a 15 FPS base request and confirms that the Direct3D profile is unaffected. It runs Orbit through both the Direct3D 11 and OpenGL DLLs. It captures the real UI at normal and minimum sizes, freezes the graph, exports a CSV, applies 59.94 FPS and releases the cap. It checks both game directories, child shutdown and persistence of the three profiles and the demo renderer. The shipping executable excludes this automation.
+**Desktop.** The verification build runs in a private folder. Before launching it, the check asks the Windows loader to verify that both controller executables activate Common Controls v6 for GPUI. It captures the file browser, running games, Settings, Guide, game setup and advanced options in all three themes. It opens Settings and Advanced, changes the frame multiplier and installs and removes the packaged add-on beside a test EXE. It checks that the local ReShade configuration stays unchanged. It launches a Vulkan renderer and an integrated Direct3D 12 renderer at 30 FPS through the controller, including a check for duplicate launches. During the Vulkan run it selects Auto, verifies the saved profile and switches to manual 2× while rendering. It checks a 15 FPS base request and confirms that the Direct3D profile is unaffected. It runs Orbit through both the Direct3D 11 and OpenGL DLLs and checks the rendered background after switching themes in each renderer. It captures the running dashboard in Butter Yellow, Dark and Light, freezes the graph at the minimum window size, exports a CSV, applies 59.94 FPS and releases the cap. It checks both game directories, child shutdown and persistence of the three profiles and the demo renderer. The shipping executable excludes this automation.
 
 ## Optional engine test
 

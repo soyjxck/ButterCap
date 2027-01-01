@@ -1,9 +1,13 @@
 mod install;
 mod release;
 
-use crate::theme::{Kind, Theme, bold, clipped, rect};
+use crate::{
+    i18n::tr,
+    theme::{self, Kind, button, hint, switch},
+    ui::Desktop,
+};
 use anyhow::Result;
-use eframe::egui::{self, Rect, Ui, ViewportCommand};
+use gpui::{prelude::*, *};
 use std::{
     fs,
     io::Write,
@@ -117,8 +121,7 @@ impl Updates {
         Ok(())
     }
 
-    pub fn show(&mut self, ui: &mut Ui, bounds: Rect, theme: Theme, folder: &Path, busy: bool) {
-        let c = theme.palette();
+    fn description(&self, busy: bool) -> (String, &'static str) {
         let (text, label) = match &self.status {
             Status::Idle => ("GitHub Releases".into(), "Check for updates"),
             Status::Checking => ("Checking GitHub Releases…".into(), "Checking…"),
@@ -138,88 +141,138 @@ impl Updates {
             ),
             Status::Failed(message) => (message.clone(), "Retry"),
         };
-        let start = bounds.left();
-        let top = bounds.top();
-        let status = rect(start, top, bounds.width() - 188., 24.);
-        clipped(
-            ui.painter(),
-            status,
-            &text,
-            bold(13.5),
-            if matches!(self.status, Status::Failed(_)) {
-                c.warning
-            } else {
-                c.text
-            },
-        );
-        ui.interact(status, ui.id().with("update status"), egui::Sense::hover())
-            .on_hover_text(text);
-        if ui
-            .put(
-                rect(start, top + 26., 212., 22.),
-                egui::Checkbox::new(&mut self.automatic, "Check on startup"),
-            )
-            .changed()
-        {
-            self.preference_error = self.save(folder).is_err();
-        }
-        if self.preference_error {
-            clipped(
-                ui.painter(),
-                rect(start + 171., top + 26., 150., 22.),
-                "Session only",
-                bold(12.),
-                c.warning,
-            );
-        } else {
-            ui.put(
-                rect(start + 171., top + 26., 144., 22.),
-                egui::Hyperlink::from_label_and_url(
-                    "Release notes",
-                    "https://github.com/soyjxck/ButterCap/releases/latest",
-                ),
-            );
-        }
-        let eligible = install::complete(folder)
-            && std::env::current_exe().is_ok_and(|exe| exe == folder.join("ButterCap.exe"));
-        let enabled = self.pending.is_none()
-            && !(matches!(self.status, Status::Ready(..)) && (busy || !eligible));
-        if c.button(
-            ui,
-            rect(bounds.right() - 178., top + 4., 178., 40.),
-            label,
-            None,
-            if self.available() {
-                Kind::Primary
-            } else {
-                Kind::Secondary
-            },
-            enabled,
-        )
-        .clicked()
-            && enabled
-        {
-            match std::mem::replace(&mut self.status, Status::Idle) {
-                Status::Available(update) => self.start(Status::Downloading, move || {
-                    let version = update.version.to_string();
-                    let bytes = update.download()?;
-                    let folder = std::env::current_exe()?;
-                    let staged = tempfile::TempDir::with_prefix_in(
-                        ".buttercap-check-",
-                        folder
-                            .parent()
-                            .ok_or_else(|| anyhow::anyhow!("Missing application folder."))?,
-                    )?;
-                    install::unpack(&bytes, staged.path())?;
-                    Ok(Status::Ready(version, bytes))
-                }),
-                Status::Ready(_, bytes) => {
-                    if INSTALL.set(bytes).is_ok() {
-                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                    }
+        (text, label)
+    }
+
+    fn activate(&mut self, window: &mut Window) {
+        match std::mem::replace(&mut self.status, Status::Idle) {
+            Status::Available(update) => self.start(Status::Downloading, move || {
+                let version = update.version.to_string();
+                let bytes = update.download()?;
+                let folder = std::env::current_exe()?;
+                let staged = tempfile::TempDir::with_prefix_in(
+                    ".buttercap-check-",
+                    folder
+                        .parent()
+                        .ok_or_else(|| anyhow::anyhow!("Missing application folder."))?,
+                )?;
+                install::unpack(&bytes, staged.path())?;
+                Ok(Status::Ready(version, bytes))
+            }),
+            Status::Ready(_, bytes) => {
+                if INSTALL.set(bytes).is_ok() {
+                    window.remove_window();
                 }
-                _ => self.check(),
             }
+            _ => self.check(),
         }
     }
+}
+
+pub fn controls(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
+    let model = &this.model;
+    let theme = model.theme;
+    let c = theme.colors();
+    let updater = &model.updates;
+    let busy = model.update_busy();
+    let (text, action) = updater.description(busy);
+    let enabled = updater.pending.is_none()
+        && (!matches!(updater.status, Status::Ready(..))
+            || (!busy
+                && install::complete(&model.folder)
+                && std::env::current_exe()
+                    .is_ok_and(|exe| exe == model.folder.join("ButterCap.exe"))));
+    let color = if matches!(updater.status, Status::Failed(_)) {
+        c.warning
+    } else {
+        c.text
+    };
+    let kind = if updater.available() {
+        Kind::Primary
+    } else {
+        Kind::Secondary
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    theme::label(text.clone(), 13., FontWeight::MEDIUM, color)
+                        .id("update-status")
+                        .truncate()
+                        .tooltip(hint(text, theme)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            button(
+                                cx,
+                                theme,
+                                "auto-check",
+                                "",
+                                Kind::Bare,
+                                true,
+                                |this, _, _| {
+                                    let u = &mut this.model.updates;
+                                    u.automatic = !u.automatic;
+                                    u.preference_error = u.save(&this.model.folder).is_err();
+                                },
+                            )
+                            .px_0()
+                            .gap(px(6.))
+                            .aria_label("Check on startup")
+                            .child(switch(updater.automatic, theme, 32.))
+                            .child(theme::label(
+                                "Check on startup",
+                                13.,
+                                FontWeight::MEDIUM,
+                                c.text,
+                            )),
+                        )
+                        .when(updater.preference_error, |el| {
+                            el.child(theme::label(
+                                "Session only",
+                                12.,
+                                FontWeight::MEDIUM,
+                                c.warning,
+                            ))
+                        })
+                        .when(!updater.preference_error, |el| {
+                            el.child(
+                                button(
+                                    cx,
+                                    theme,
+                                    "release-link",
+                                    tr("Release notes"),
+                                    Kind::Bare,
+                                    true,
+                                    |_, _, cx| {
+                                        cx.open_url(
+                                            "https://github.com/soyjxck/ButterCap/releases/latest",
+                                        )
+                                    },
+                                )
+                                .text_size(px(13.)),
+                            )
+                        }),
+                ),
+        )
+        .child(button(
+            cx,
+            theme,
+            "check-updates",
+            tr(action),
+            kind,
+            enabled,
+            |this, window, _| this.model.updates.activate(window),
+        ))
 }
