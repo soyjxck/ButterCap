@@ -6,11 +6,13 @@
 
 **Set an FPS cap for each game and see how evenly the frames arrive.**
 
-[![Latest release](https://img.shields.io/github/v/release/soyjxck/buttercap?label=release&color=ffd32a&labelColor=171611)](https://github.com/soyjxck/buttercap/releases/latest)
-[![Total downloads](https://img.shields.io/github/downloads/soyjxck/buttercap/total?label=downloads&color=ffd32a&labelColor=171611)](https://github.com/soyjxck/buttercap/releases)
-[![Windows x64](https://img.shields.io/badge/Windows-x64-ffd32a?labelColor=171611)](https://github.com/soyjxck/buttercap/releases/latest)
+[![Latest version](https://img.shields.io/github/v/release/soyjxck/buttercap?include_prereleases&sort=date&label=version&color=ffd32a&labelColor=282C34)](https://github.com/soyjxck/buttercap/releases)
+[![Total release asset downloads](https://img.shields.io/github/downloads/soyjxck/buttercap/total?label=downloads&color=2278c4&labelColor=282C34)](https://github.com/soyjxck/buttercap/releases)
+[![GitHub stars](https://img.shields.io/github/stars/soyjxck/buttercap?style=flat&label=stars&color=e7ac3b&labelColor=282C34)](https://github.com/soyjxck/buttercap/stargazers)
+[![Open issues](https://img.shields.io/github/issues/soyjxck/buttercap?label=issues&color=8658bb&labelColor=282C34)](https://github.com/soyjxck/buttercap/issues)
+[![license MIT](https://img.shields.io/badge/license-MIT-298168?labelColor=282C34)](LICENSE)
+[![Windows x64](https://img.shields.io/badge/Windows-x64-0078D6?labelColor=282C34)](https://github.com/soyjxck/buttercap/releases)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-ffd32a?labelColor=171611)](Cargo.toml)
-[![MIT license](https://img.shields.io/github/license/soyjxck/buttercap?color=ffd32a&labelColor=171611)](LICENSE)
 
 [**Download for Windows x64**](https://github.com/soyjxck/buttercap/releases/latest) &nbsp; · &nbsp; [Website](https://soyjxck.github.io/buttercap/) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/buttercap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
 
