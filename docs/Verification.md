@@ -25,12 +25,15 @@ cargo xtask test
 - Direct3D 8 callback selection with simulated wait times and Direct3D 9 swap-chain argument forwarding through a local test function.
 - Rollback after a read-only file interrupts an update, including retry after a changed file becomes writable.
 - Runtime DXGI/D3D8 injection path validation, matching hook architecture, selected-child process loading and clean failure handling.
-- Vulkan loader negotiation and dispatch, surface selection and primary-chain handoff. Tests for legacy clients and add-ons are kept separate from the shipped controller.
+- Vulkan loader negotiation and dispatch, surface selection and primary-chain handoff. The optional ReShade runtime checks run separately.
 - Packet layout and validation, overflow across cap changes, ten-second history at capacity, statistics and CSV.
+- [DirectDraw](DirectDraw.md) presentation filtering, surface descriptors and real Windows surfaces.
+- Frame generation reports, fallback multipliers, stale sample rejection and correction for changes in generation mode.
+- Portable settings, language dictionaries, XInput button transitions, launcher mappings, foreground selection and refusal of protected integrations.
 - Saved launch methods, selection between two processes with the same executable and frozen CSV export after disconnection.
 - Simulated pointer and keyboard input through the real egui controls. Windows input is untouched.
 - An actual Windows pipe listener, SDK and add-on clients, controller restart, a stalled handshake and cleanup.
-- SDK requests above and below a local 60 FPS ceiling, an independently loaded DLL and release of the remote limit when the host closes.
+- SDK requests above and below a local 60 FPS ceiling, a pre-input callback through the public DLL, changes between 3×, disabled and manual frame generation, and release of the remote limit when the host closes.
 
 For just the Rust tests without exclusive use of the pipe, use `cargo test --workspace --locked --release --target x86_64-pc-windows-msvc -- --test-threads=1`. The endpoint-dependent checks are explicitly marked ignored for this command.
 
@@ -94,7 +97,7 @@ All four reported zero limiter wait after release. With integration disabled, ne
 
 ### Desktop checks
 
-**Desktop.** The verification build runs in a private folder. It launches a Vulkan renderer and an integrated Direct3D 12 renderer at 30 FPS through the controller, including a check for duplicate launches. It runs Orbit through both the Direct3D 11 and OpenGL DLLs. It captures the real UI at normal and minimum sizes, freezes the graph, exports a CSV, applies 59.94 FPS and releases the cap. It checks both game directories, child shutdown and persistence of the three profiles and the demo renderer. The shipping executable excludes this automation.
+**Desktop.** The verification build runs in a private folder. It opens Settings and Advanced, changes the frame multiplier and installs and removes the packaged add-on beside a test EXE. It checks that the local ReShade configuration stays unchanged. It launches a Vulkan renderer and an integrated Direct3D 12 renderer at 30 FPS through the controller, including a check for duplicate launches. It runs Orbit through both the Direct3D 11 and OpenGL DLLs. It captures the real UI at normal and minimum sizes, freezes the graph, exports a CSV, applies 59.94 FPS and releases the cap. It checks both game directories, child shutdown and persistence of the three profiles and the demo renderer. The shipping executable excludes this automation.
 
 ## Optional engine test
 
@@ -118,13 +121,15 @@ cargo xtask package
 cargo xtask verify-package
 ```
 
-Packaging reads back every staged file from the Windows, source and Godot archives and compares it with disk. Personal profiles, exports, caches, the legacy add-on, test fixtures and third-party runtimes are excluded from the portable archive. The verification command compares the ZIP with the stage, extracts only the expected files into a fresh directory, opens and closes the shipping controller and retests the x64 SDK, four native graphics DLLs and both Vulkan layers. It never starts a game from a user profile. Append case names as for `graphics` to select a subset.
+Packaging reads back every staged file from the Windows, source and Godot archives and compares it with disk. The portable archive includes both optional ButterCap add-ons and the latency SDK. Personal profiles, exports, caches, test fixtures and third-party runtimes are excluded. The verification command compares the ZIP with the stage, extracts only the expected files into a fresh directory, opens and closes the shipping controller and retests the x64 SDK, four native graphics DLLs and both Vulkan layers. It never starts a game from a user profile. Append case names as for `graphics` to select a subset.
+
+To build and check a fresh copy without changing your existing portable folder or ZIPs, run `cargo xtask verify-build`. This stages a new build under `artifacts/verification/build-<timestamp>` and runs the same checks there.
 
 With the optional editor available, run `cargo xtask engine-package` after packaging. It checks all nine files in the Godot ZIP and runs both live extension cases from the packaged files.
 
-## Legacy checks
+## ReShade checks
 
-The previous ReShade adapter remains available as source. Its tests alone use the four files `ReShade64.dll`, `ReShade64.json`, `ReShade32.dll` and `ReShade32.json` from [ReShade with full add-on support](https://reshade.me/) in `artifacts/verification/reshade`. The previous test runtime was 6.9.1. Run `cargo xtask legacy` to check this separate route across Direct3D 9–12, OpenGL and Vulkan. Passing those tests does not imply standalone Direct3D or OpenGL interception.
+The shipped adapters require a separate ReShade installation. Their tests use the four files `ReShade64.dll`, `ReShade64.json`, `ReShade32.dll` and `ReShade32.json` from [ReShade with full add-on support](https://reshade.me/) in `artifacts/verification/reshade`. The tested runtime was 6.9.1. Run `cargo xtask legacy` to check this separate route across Direct3D 9–12, OpenGL and Vulkan. Passing those tests does not imply standalone Direct3D or OpenGL interception.
 
 ## Limits of these results
 

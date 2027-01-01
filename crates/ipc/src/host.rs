@@ -23,7 +23,7 @@ pub struct Host {
 struct State {
     endpoint: Endpoint,
     stop: Arc<Event>,
-    limits: Mutex<Vec<(PathKey, u32)>>,
+    limits: Mutex<Vec<(PathKey, u32, u32)>>,
     sessions: Mutex<BTreeMap<u64, Arc<Session>>>,
     error: Mutex<Option<String>>,
 }
@@ -63,19 +63,25 @@ impl Host {
     /// Remember a limit in thousandths of an FPS, or use zero to release it.
     /// Newly connected games have no controller limit by default.
     pub fn set_limit(&self, path: &Path, request: u32) {
-        if !path.is_absolute() || !protocol::valid(request) {
+        self.set_limit_with_multiplier(path, request, 1);
+    }
+
+    /// The request is in output milli-FPS. Each renderer may report its own
+    /// multiplier, which takes precedence over this per-game fallback.
+    pub fn set_limit_with_multiplier(&self, path: &Path, request: u32, fallback: u32) {
+        if !path.is_absolute() || !protocol::valid(request) || !(1..=8).contains(&fallback) {
             return;
         }
         let key = PathKey::new(path);
         let mut limits = self.state.limits.lock().unwrap();
-        if let Some(i) = limits.iter().position(|(k, _)| k == &key) {
+        if let Some(i) = limits.iter().position(|(k, ..)| k == &key) {
             if request == 0 {
                 limits.swap_remove(i);
             } else {
-                limits[i].1 = request;
+                limits[i] = (key, request, fallback);
             }
         } else if request != 0 {
-            limits.push((key, request));
+            limits.push((key, request, fallback));
         }
     }
 
@@ -177,14 +183,21 @@ impl State {
                 self.sessions.lock().unwrap().insert(id, value.clone());
                 value
             });
-            requested = self
+            let (output, fallback) = self
                 .limits
                 .lock()
                 .unwrap()
                 .iter()
-                .find_map(|(k, limit)| (k == &key).then_some(*limit))
-                .unwrap_or(0);
-            requested = stream.report(report.acknowledged, requested, samples, report.dropped);
+                .find_map(|(k, limit, fallback)| (k == &key).then_some((*limit, *fallback)))
+                .unwrap_or((0, 1));
+            requested = stream.report(
+                report.acknowledged,
+                output,
+                report.multiplier,
+                fallback,
+                samples,
+                report.dropped,
+            );
             pipe.write(&protocol::command(requested), deadline)?;
         }
     }
@@ -315,6 +328,36 @@ mod tests {
         assert_eq!(game.read(0).frames.mean_wait_ms, 0.0);
         assert_eq!(frozen.mean_wait_ms, 10.0);
         assert!(host.error().is_none());
+
+        // The same EXE can host a legacy client and a renderer which switches
+        // generation mode while a profile is active.
+        host.set_limit_with_multiplier(&image, 120_000, 2);
+        sdk.set_frame_multiplier(3);
+        let integrated = sessions
+            .iter()
+            .find(|s| s.source == FrameSource::Sdk)
+            .unwrap();
+        until(
+            || {
+                sdk.request() == Some(40_000)
+                    && addon.request() == Some(60_000)
+                    && integrated.read(120_000).applied
+                    && game.read(120_000).applied
+            },
+            "per-session multipliers failed",
+        );
+        assert_eq!(integrated.frame_multiplier(), 3);
+        assert_eq!(game.frame_multiplier(), 0);
+        sdk.set_frame_multiplier(1);
+        until(
+            || sdk.request() == Some(120_000),
+            "generation off must override fallback",
+        );
+        sdk.set_frame_multiplier(0);
+        until(
+            || sdk.request() == Some(60_000),
+            "fallback was not restored",
+        );
 
         // Leave an incomplete header pending at shutdown. The listener and all
         // workers must release their handles before the new instance starts.

@@ -8,7 +8,7 @@ use std::{
     io::{self, ErrorKind},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -20,6 +20,7 @@ const DISCONNECTED: u64 = u64::MAX;
 /// Create and drop this outside DllMain so the worker can start and join.
 pub struct Client {
     request: Arc<AtomicU64>,
+    multiplier: Arc<AtomicU32>,
     writer: Sender,
     stop: Arc<Event>,
     worker: Option<JoinHandle<()>>,
@@ -35,8 +36,10 @@ impl Client {
         let (writer, reader) = queue::channel();
         let stop = Arc::new(Event::new()?);
         let request = Arc::new(AtomicU64::new(DISCONNECTED));
+        let multiplier = Arc::new(AtomicU32::new(0));
         let mut worker = Worker {
             request: request.clone(),
+            multiplier: multiplier.clone(),
             stop: stop.clone(),
             reader,
             ceiling,
@@ -47,6 +50,7 @@ impl Client {
             .spawn(move || worker.run())?;
         Ok(Self {
             request,
+            multiplier,
             writer,
             stop,
             worker: Some(handle),
@@ -57,6 +61,13 @@ impl Client {
     #[inline]
     pub fn request(&self) -> Option<u32> {
         self.command().map(|(rate, _)| rate)
+    }
+
+    /// SDK only. Publish total output frames per base frame. Zero means
+    /// unknown (allow a manual fallback), one means generation is off.
+    pub fn set_frame_multiplier(&self, multiplier: u32) {
+        self.multiplier
+            .store(if multiplier <= 8 { multiplier } else { 0 }, Relaxed);
     }
 
     /// Sample the rate and local connection generation in one atomic read.
@@ -102,6 +113,7 @@ impl Drop for Client {
 
 struct Worker {
     request: Arc<AtomicU64>,
+    multiplier: Arc<AtomicU32>,
     stop: Arc<Event>,
     reader: Receiver,
     ceiling: u32,
@@ -137,6 +149,7 @@ impl Worker {
                 &mut self.reader,
                 self.source,
                 self.ceiling,
+                self.multiplier.load(Relaxed),
                 (acknowledged, *generation),
             );
             let deadline = Instant::now() + Duration::from_secs(1);

@@ -6,8 +6,8 @@
 //! this module. The proxy forwards DXGI exports to the system copy and, after
 //! startup, detours the system `IDXGISwapChain::Present` methods in this same
 //! process. The runtime hook also probes Direct3D 8 and 9 device methods and
-//! hooks desktop OpenGL swap calls. All paths use the existing ButterCap
-//! limiter and local named-pipe telemetry.
+//! hooks DirectDraw surfaces and desktop OpenGL swap calls. All paths use
+//! the existing ButterCap limiter and local named-pipe telemetry.
 #![cfg(windows)]
 #![allow(non_snake_case)]
 
@@ -139,6 +139,7 @@ macro_rules! hook_trace {
     };
 }
 
+mod directdraw;
 mod pacing;
 
 fn trace_first_api_frame(source: FrameSource) {
@@ -290,7 +291,7 @@ fn wide(value: &str) -> Vec<u16> {
 
 unsafe fn method(object: *mut c_void, index: usize) -> *const c_void {
     // SAFETY: The probe only calls this for a successful COM object whose
-    // vtable is supplied by DXGI.
+    // vtable is supplied by its graphics runtime.
     unsafe { *(*(object as *const *const *const c_void)).add(index) }
 }
 
@@ -1098,12 +1099,14 @@ unsafe extern "system" fn install(module: *mut c_void) -> u32 {
         (None, None)
     };
 
-    let mut installed = false;
+    let mut installed = source == FrameSource::DxgiInjection && unsafe { directdraw::install() };
     if let Some(dxgi) = unsafe { system_dxgi() }
         && let Some((present, present1)) = dxgi_methods
     {
-        installed = unsafe { install_hook(dxgi, present, present_detour as *mut c_void, &PRESENT) };
-        if installed && present1 != 0 {
+        let hooked =
+            unsafe { install_hook(dxgi, present, present_detour as *mut c_void, &PRESENT) };
+        installed |= hooked;
+        if hooked && present1 != 0 {
             let _ =
                 unsafe { install_hook(dxgi, present1, present1_detour as *mut c_void, &PRESENT1) };
         }

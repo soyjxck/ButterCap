@@ -1,4 +1,5 @@
 use crate::{
+    i18n::tr,
     running::Row,
     state::{Controller, Panel},
     theme::*,
@@ -28,6 +29,8 @@ pub fn show(ctx: &Context, model: &mut Controller, owner: HWND) {
         .backdrop_color(c.backdrop)
         .show(ctx, |ui| {
             let (size, title, glyph) = match panel {
+                Panel::Settings => (vec2(558., 516.), "Settings", Glyph::Settings),
+                Panel::Options => (vec2(594., 542.), "Game options", Glyph::Settings),
                 Panel::Guide => (vec2(574., 544.), "Using ButterCap", Glyph::Help),
                 Panel::Running => (vec2(594., 466.), "Running games", Glyph::Game),
                 Panel::Setup => (vec2(594., 542.), "Game setup", Glyph::Settings),
@@ -52,6 +55,8 @@ pub fn show(ctx: &Context, model: &mut Controller, owner: HWND) {
                 ui.close();
             }
             match panel {
+                Panel::Settings => crate::settings::show(ui, bounds, model),
+                Panel::Options => options(ui, bounds, model, owner),
                 Panel::Guide => {
                     guide(ui.painter(), bounds, model.theme);
                     let busy = model.update_busy();
@@ -229,19 +234,27 @@ impl RunningEntry {
                             .to_string_lossy(),
                         process.pid
                     ),
-                    status: if model.attach_waiting(process.pid) {
+                    status: if !process.readable {
+                        "Packaged app  ·  Windows restricts access".into()
+                    } else if model.attach_waiting(process.pid) {
                         "Waiting for the game to connect…".into()
                     } else if attaching {
                         "Loading ButterCap into this process…".into()
+                    } else if process.redirected {
+                        "Launcher match  ·  Rendering executable".into()
+                    } else if let Some(package) = &process.package {
+                        format!("Windows package  ·  {package}")
+                    } else if model.has_profile(&process.path) {
+                        "Saved profile  ·  Ready to attach".into()
                     } else {
-                        "Ready to attach".into()
+                        tr("Ready to attach").into()
                     },
                     tooltip: process.path.display().to_string(),
                     live: false,
                     primary: if attaching { "Attaching…" } else { "Attach" },
                     action: RunningAction::Process(process.clone()),
                     detach: None,
-                    enabled: !attaching,
+                    enabled: !attaching && process.readable,
                 };
             }
             Row::Target(index) => *index,
@@ -286,7 +299,14 @@ impl RunningEntry {
             } else if !reading.receiving {
                 format!("Waiting for frames  ·  Limit {rate}")
             } else {
-                format!("Live  ·  {:.1} FPS  ·  Limit {rate}", reading.frames.fps)
+                let n = model.effective_multiplier(&target.path, reading.frame_multiplier);
+                let unit = if n > 1 { tr("base FPS") } else { "FPS" };
+                format!(
+                    "{}  ·  {:.1} {unit}  ·  {} {rate}",
+                    tr("Live"),
+                    reading.frames.fps,
+                    tr("Limit")
+                )
             };
             if attached && (target.demo || model.has_profile(&target.path)) {
                 entry.primary = "View";
@@ -545,7 +565,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
         } else if model.mode().uses_dxgi_injection() {
             (
                 "Waiting for graphics hook",
-                "The game is running. ButterCap loaded its runtime hook into this process and is waiting for Direct3D 8, 9, 10, 11 or 12, or desktop OpenGL presentation frames.",
+                "The game is running. ButterCap loaded its runtime hook into this process and is waiting for DirectDraw, Direct3D 8–12 or desktop OpenGL presentation frames.",
             )
         } else if model.mode().uses_dxgi_proxy() {
             (
@@ -709,7 +729,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
         }
         let detail = match model.mode() {
             DxgiInjection => {
-                "On launch, ButterCap loads its matching hook into the selected process and paces Direct3D 8, 9, 10, 11 or 12, or desktop OpenGL presentation. Use trusted offline games that permit in-process hooks and have no anti-cheat."
+                "On launch, ButterCap loads its matching hook into the selected process and paces DirectDraw, Direct3D 8–12 or desktop OpenGL presentation. Use trusted offline games that permit in-process hooks and have no anti-cheat."
             }
             DxgiProxy => {
                 "On launch, the selected EXE loads ButterCap's managed dxgi.dll proxy normally. It forwards the system DLL and paces DXGI Present/Present1 in that process."
@@ -775,7 +795,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
             }
         }
     }
-    let invalid = model.mode().arguments(model.profile().request()).err();
+    let invalid = model.mode().arguments(model.base_request()).err();
     let disabled = !model.mode().live() && !model.profile().enabled;
     if let Some(message) = &model.setup_error {
         let region = rect(x, y + 376., w, 70.);
@@ -813,6 +833,20 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
         );
     }
     line(&p, pos2(x, y + 458.), pos2(r, y + 458.), 1., c.edge);
+    if c.button(
+        ui,
+        rect(x + 108., y + 477., 136., 40.),
+        "Advanced",
+        Some(Glyph::Settings),
+        Kind::Secondary,
+        model.setup.is_some(),
+    )
+    .on_hover_text("Frame generation, launcher handoff and ReShade")
+    .clicked()
+    {
+        model.open_options();
+        return;
+    }
     if c.button(
         ui,
         rect(x - 6., y + 477., 106., 40.),
@@ -880,7 +914,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 model.active.path.display(),
                 model
                     .mode()
-                    .arguments(model.profile().request())
+                    .arguments(model.base_request())
                     .unwrap_or_default()
                     .join(" ")
             ))
@@ -888,5 +922,139 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
         {
             model.launch_game();
         }
+    }
+}
+
+fn options(ui: &mut Ui, bounds: Rect, model: &mut Controller, owner: HWND) {
+    let c = model.theme.palette();
+    let x = bounds.left() + 27.;
+    let w = bounds.width() - 54.;
+    let y = bounds.top();
+    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(rect(x, y + 66., w, 393.)));
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(&mut content, |ui| option_controls(ui, model, owner));
+
+    if c.button(
+        ui,
+        rect(x + w - 112., y + 477., 112., 40.),
+        "Back",
+        None,
+        Kind::Primary,
+        true,
+    )
+    .clicked()
+    {
+        model.setup_game();
+    }
+}
+
+fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
+    use buttercap_controller::AddonStatus;
+    use std::path::Path;
+    let c = model.theme.palette();
+    ui.spacing_mut().item_spacing.y = 8.;
+    ui.strong(format!(
+        "{}   ·   {}",
+        tr("Frame generation"),
+        model.active.title()
+    ));
+    ui.horizontal(|ui| {
+        for n in 1..=8 {
+            if ui
+                .selectable_label(
+                    model.manual_multiplier() == n,
+                    if n == 1 {
+                        tr("Off").to_owned()
+                    } else {
+                        format!("{n}×")
+                    },
+                )
+                .clicked()
+            {
+                model.save_options(model.launcher().map(Path::to_owned), n);
+            }
+        }
+    });
+    let base = buttercap_ipc::base_rate(model.profile().milli_fps, model.multiplier());
+    ui.label(format!(
+        "{} FPS ÷ {}× → {} {}   ·   {}",
+        format_rate(model.profile().milli_fps),
+        model.multiplier(),
+        format_rate(base),
+        tr("base FPS"),
+        if model.reported_multiplier > 0 {
+            tr("Reported by SDK")
+        } else {
+            tr("Manual fallback")
+        }
+    ));
+    ui.small(tr("Match the game's output multiplier. SDK reports take priority. Graph and CSV show base frames."));
+    if model.profile().milli_fps < model.multiplier() * 10_000 {
+        ui.colored_label(
+            c.warning,
+            tr("The minimum base rate is 10 FPS. This combination exceeds the requested output."),
+        );
+    }
+    ui.separator();
+    ui.strong(tr("Launcher"));
+    ui.horizontal(|ui| {
+        if ui.button(tr("Choose launcher")).clicked() {
+            model.choose_launcher(owner);
+        }
+        if model.launcher().is_some() && ui.button(tr("Remove")).clicked() {
+            model.save_options(None, model.manual_multiplier());
+        }
+    });
+    if let Some(path) = model.launcher() {
+        ui.add(egui::Label::new(path.display().to_string()).truncate())
+            .on_hover_text(path.display().to_string());
+    }
+    ui.small(tr("Link a launcher to the game's rendering EXE. When one process matches, select Attach to connect."));
+    ui.separator();
+    if let Some(addon) = &model.addon {
+        let status = addon.status();
+        ui.horizontal(|ui| {
+            ui.strong("ReShade");
+            let label = if status == AddonStatus::Installed {
+                "Remove add-on"
+            } else {
+                "Install add-on"
+            };
+            if ui
+                .add_enabled(
+                    !model.running()
+                        && matches!(status, AddonStatus::Ready | AddonStatus::Installed),
+                    egui::Button::new(tr(label)),
+                )
+                .clicked()
+            {
+                model.change_addon();
+            }
+        });
+        let note = match status {
+            AddonStatus::Ready => {
+                "Close the game first. Installs the ButterCap add-on beside this EXE. Requires ReShade with full add-on support."
+            }
+            AddonStatus::Installed => {
+                "Installed. Use the game's normal shortcut or DX / OpenGL mode. Close the game before removal."
+            }
+            AddonStatus::NeedsReShade => {
+                "Optional. Requires ReShade with full add-on support and a local ReShade.ini."
+            }
+            AddonStatus::CustomFolder => {
+                "Custom add-on directory detected. Automatic installation is unavailable."
+            }
+            AddonStatus::Conflict => {
+                "A different add-on is already present. No files will be overwritten."
+            }
+            AddonStatus::MissingPackage => {
+                "Extract the complete ButterCap package for ReShade integration."
+            }
+        };
+        ui.small(note);
+    }
+    if let Some(error) = &model.setup_error {
+        ui.colored_label(c.warning, error);
     }
 }

@@ -42,6 +42,10 @@ struct Entry {
     executable: PathBuf,
     #[serde(default)]
     launch_mode: LaunchMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launcher: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    frame_multiplier: Option<u32>,
     #[serde(flatten)]
     value: Profile,
 }
@@ -100,6 +104,12 @@ impl Book {
         }
         for (i, item) in doc.profiles.iter().enumerate() {
             if !valid_path(&item.executable)
+                || item.frame_multiplier.is_some_and(|n| !(2..=8).contains(&n))
+                || item.launcher.as_ref().is_some_and(|p| {
+                    !valid_path(p)
+                        || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                        || same_path(p, &item.executable)
+                })
                 || !(MIN..=MAX).contains(&item.value.milli_fps)
                 || doc.profiles[..i]
                     .iter()
@@ -154,6 +164,53 @@ impl Book {
             .map(|p| p.launch_mode)
             .unwrap_or_default()
     }
+    pub fn multiplier(&self, path: &Path) -> u32 {
+        self.doc
+            .profiles
+            .iter()
+            .find(|p| same_path(path, &p.executable))
+            .and_then(|e| e.frame_multiplier)
+            .unwrap_or(1)
+    }
+    pub fn launcher(&self, path: &Path) -> Option<&Path> {
+        self.doc
+            .profiles
+            .iter()
+            .find(|p| same_path(path, &p.executable))
+            .and_then(|e| e.launcher.as_deref())
+    }
+    pub fn redirects(&self) -> impl Iterator<Item = (&Path, &Path)> {
+        self.doc
+            .profiles
+            .iter()
+            .filter_map(|entry| Some((entry.launcher.as_deref()?, entry.executable.as_path())))
+    }
+    pub fn set_options(
+        &mut self,
+        path: &Path,
+        launcher: Option<PathBuf>,
+        multiplier: u32,
+    ) -> io::Result<()> {
+        if !(1..=8).contains(&multiplier)
+            || same_path(path, self.demo())
+            || launcher.as_ref().is_some_and(|p| {
+                !valid_path(p)
+                    || same_path(p, path)
+                    || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            })
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let entry = self
+            .doc
+            .profiles
+            .iter_mut()
+            .find(|p| same_path(path, &p.executable))
+            .ok_or(io::ErrorKind::NotFound)?;
+        entry.launcher = launcher;
+        entry.frame_multiplier = (multiplier > 1).then_some(multiplier);
+        Ok(())
+    }
     pub fn set_launch_mode(&mut self, path: &Path, mode: LaunchMode) -> io::Result<()> {
         if same_path(path, self.demo()) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -185,6 +242,8 @@ impl Book {
             self.doc.profiles.push(Entry {
                 executable: path.to_owned(),
                 launch_mode: LaunchMode::default(),
+                launcher: None,
+                frame_multiplier: None,
                 value,
             });
             self.doc
@@ -274,6 +333,25 @@ fn valid_path(p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renderer_options_are_scoped_to_the_exact_profile() {
+        let dir = crate::test_dir("renderer-options");
+        let path = dir.join("Game.exe");
+        let launcher = dir.join("Start.exe");
+        let mut book = Book::open(&dir);
+        book.select_game(&path).unwrap();
+        assert!(book.set_options(&path, Some(path.clone()), 2).is_err());
+        assert!(book.set_options(&path, None, 9).is_err());
+        book.set_options(&path, Some(launcher.clone()), 3).unwrap();
+        book.save().unwrap();
+        let mut b = Book::open(&dir);
+        assert_eq!(b.launcher(&path), Some(launcher.as_path()));
+        assert_eq!(b.multiplier(&path), 3);
+        assert_eq!(b.multiplier(&launcher), 1);
+        b.forget(&path);
+        assert_eq!(b.redirects().count(), 0);
+    }
 
     #[test]
     fn launch_mode_survives_rate_edits_and_reopening() {

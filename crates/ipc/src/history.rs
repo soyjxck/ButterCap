@@ -1,4 +1,4 @@
-use crate::FrameSource;
+use crate::{FrameSource, base_rate};
 use std::{
     collections::VecDeque,
     io::{self, Write},
@@ -106,12 +106,16 @@ pub struct Reading {
     pub applied: bool,
     pub receiving: bool,
     pub frames: Arc<FrameSnapshot>,
+    /// SDK-reported multiplier for this snapshot. Zero means unknown.
+    pub frame_multiplier: u32,
 }
 
 #[derive(Default, Debug)]
 struct History {
     detached: bool,
     acknowledged: u32,
+    reported_multiplier: u32,
+    multiplier: u32,
     skip_batches: u8,
     skip_interval: bool,
     last: Option<Instant>,
@@ -228,25 +232,42 @@ impl Session {
         !self.history.lock().unwrap().detached
     }
 
+    /// Output frames per base frame reported by the SDK. Zero means unknown,
+    /// one means the game explicitly disabled generation.
+    pub fn frame_multiplier(&self) -> u32 {
+        self.history.lock().unwrap().reported_multiplier
+    }
+
     /// Apply the connection's current state under the same lock as its samples.
     /// Return the actual request for the next exchange with the renderer.
     pub(crate) fn report(
         &self,
         acknowledged: u32,
-        requested: u32,
+        output: u32,
+        reported_multiplier: u32,
+        fallback: u32,
         samples: &[Interval],
         dropped: u32,
     ) -> u32 {
         let mut history = self.history.lock().unwrap();
+        let multiplier = if reported_multiplier == 0 {
+            fallback
+        } else {
+            reported_multiplier
+        };
+        let requested = base_rate(output, multiplier);
+        let changed = history.multiplier != 0 && history.multiplier != multiplier;
+        history.reported_multiplier = reported_multiplier;
+        history.multiplier = multiplier;
         if history.detached {
             history.acknowledged = acknowledged;
             return 0;
         }
-        if acknowledged != history.acknowledged || acknowledged != requested {
+        if changed || acknowledged != history.acknowledged || acknowledged != requested {
             history.clear();
         }
         history.acknowledged = acknowledged;
-        if acknowledged == requested {
+        if !changed && acknowledged == requested {
             if history.skip_batches > 0 {
                 history.skip_batches -= 1;
             } else {
@@ -264,13 +285,17 @@ impl Session {
 
     pub fn read(&self, request: u32) -> Reading {
         let mut history = self.history.lock().unwrap();
-        if history.detached || history.acknowledged != request {
-            return Reading::default();
+        if history.detached || history.acknowledged != base_rate(request, history.multiplier) {
+            return Reading {
+                frame_multiplier: history.reported_multiplier,
+                ..Reading::default()
+            };
         }
         Reading {
             applied: true,
             receiving: history.last.is_some_and(|stamp| stamp.elapsed() < STALE),
             frames: history.snapshot(),
+            frame_multiplier: history.reported_multiplier,
         }
     }
 
@@ -376,15 +401,51 @@ mod tests {
     }
 
     #[test]
+    fn generation_converts_once_and_clears_across_mode_changes() {
+        assert_eq!(base_rate(0, 4), 0);
+        assert_eq!(base_rate(60_000, 0), 60_000);
+        assert_eq!(base_rate(60_000, 9), 60_000);
+        assert_eq!(base_rate(59_941, 2), 29_971);
+        assert_eq!(base_rate(12_000, 8), 10_000);
+        let s = Session::new(1, 42, "test.exe".into(), 144_000, FrameSource::Sdk);
+        assert_eq!(
+            s.report(60_000, 120_000, 0, 2, &[interval(16_667)], 0),
+            60_000
+        );
+        assert!(s.read(120_000).receiving);
+        assert_eq!(
+            s.report(60_000, 120_000, 4, 2, &[interval(16_667)], 0),
+            30_000
+        );
+        assert!(!s.read(120_000).applied);
+        assert_eq!(s.frame_multiplier(), 4);
+        s.report(30_000, 120_000, 4, 2, &[interval(33_333)], 0);
+        let frozen = s.read(120_000);
+        assert_eq!(frozen.frames.samples, [interval(33_333)]);
+        s.report(30_000, 120_000, 2, 2, &[], 0);
+        assert_eq!(s.read(120_000).frame_multiplier, 2);
+        assert_eq!(frozen.frame_multiplier, 4);
+        s.set_attached(false);
+        assert_eq!(s.report(30_000, 120_000, 4, 2, &[], 0), 0);
+    }
+
+    #[test]
     fn no_mixed_history_across_rate_changes() {
         let s = Session::new(1, 42, "test.exe".into(), 144_000, FrameSource::Sdk);
-        s.report(60_000, 60_000, &[interval(16_667), interval(16_666)], 0);
+        s.report(
+            60_000,
+            60_000,
+            0,
+            1,
+            &[interval(16_667), interval(16_666)],
+            0,
+        );
         assert!(s.read(60_000).receiving);
         assert_eq!(s.read(60_000).frames.samples.len(), 2);
-        s.report(60_000, 117_000, &[interval(16_666)], 0);
+        s.report(60_000, 117_000, 0, 1, &[interval(16_666)], 0);
         assert!(!s.read(117_000).applied);
         assert!(s.read(117_000).frames.samples.is_empty());
-        s.report(117_000, 117_000, &[interval(8547)], 0);
+        s.report(117_000, 117_000, 0, 1, &[interval(8547)], 0);
         assert!(s.read(117_000).applied);
         assert_eq!(s.read(117_000).frames.samples, [interval(8547)]);
         s.clear();

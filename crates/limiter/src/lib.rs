@@ -19,7 +19,8 @@ use {
 };
 
 /// A single render loop's pacing state. Construct and drop outside the loader
-/// lock. Call [`Self::wait`] once per frame, immediately before presentation.
+/// lock. Choose either [`Self::wait`] at presentation or [`Self::begin_frame`]
+/// before input sampling, once per real frame.
 #[cfg(windows)]
 pub struct Limiter {
     client: Client,
@@ -68,24 +69,60 @@ impl Limiter {
     /// Wait until the next release and return the effective cap, or zero.
     /// The pipe worker exchanges settings and telemetry off the render thread.
     pub fn wait(&mut self) -> u32 {
+        self.pace(None::<fn(u32) -> bool>)
+    }
+
+    /// Alternative to `wait` for SDK renderers. Call before input sampling.
+    /// The multiplier includes the real frame (0 unknown, 1 off, 2–8 on).
+    /// `sleep` receives the effective base-frame budget in milli-FPS, even
+    /// when off or disconnected. Return true only if the vendor handled the
+    /// cap, otherwise ButterCap waits out any time left until the deadline.
+    pub fn begin_frame(&mut self, multiplier: u32, sleep: impl FnOnce(u32) -> bool) -> u32 {
+        self.client.set_frame_multiplier(multiplier);
+        self.pace(Some(sleep))
+    }
+
+    fn pace(&mut self, sleep: Option<impl FnOnce(u32) -> bool>) -> u32 {
         let command = self.client.command();
         if command.is_none() && self.ceiling == 0 {
             if self.previous.is_some() {
                 self.reset();
+            }
+            if let Some(sleep) = sleep {
+                sleep(0);
             }
             return 0;
         }
         let target = effective(command.map_or(0, |(rate, _)| rate), self.ceiling);
         let Some(start) = Timer::now() else {
             self.reset();
+            if let Some(sleep) = sleep {
+                sleep(0);
+            }
             return 0;
         };
         let deadline = self.schedule.deadline(start, target);
-        let Some(released) = self.timer.until(deadline, start) else {
+        // Take a fresh timestamp after the vendor call. If the vendor fails
+        // partway through its wait, only sleep for the remaining time.
+        let (handled, now) = if let Some(sleep) = sleep {
+            (sleep(target), Timer::now())
+        } else {
+            (false, Some(start))
+        };
+        let released = if handled {
+            now
+        } else {
+            now.and_then(|now| self.timer.until(deadline, now))
+        };
+        let Some(released) = released else {
             self.reset();
             return 0;
         };
-        self.schedule.released(released);
+        if handled {
+            self.schedule.vendor_released(released);
+        } else {
+            self.schedule.released(released);
+        }
         let previous = self.previous;
         self.previous = command.map(|request| (request, released));
         // A cap change, reset or reconnect starts a fresh interval.
@@ -99,7 +136,11 @@ impl Limiter {
             self.client.report_generation(
                 current.1,
                 microseconds(released - last, hz),
-                microseconds(released - start, hz),
+                if target == 0 {
+                    0
+                } else {
+                    microseconds(released - start, hz)
+                },
             );
         }
         target

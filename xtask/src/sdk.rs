@@ -10,6 +10,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+type BeginFrame = unsafe extern "C" fn(
+    *mut c_void,
+    u32,
+    Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    *mut c_void,
+) -> u32;
+
+unsafe extern "C" fn fallback(user: *mut c_void, rate: u32) -> i32 {
+    // SAFETY: fp_begin_frame only borrows this local for its synchronous callback.
+    unsafe { *user.cast::<u32>() = rate };
+    0
+}
+
 pub fn run(path: &Path) -> Result<()> {
     let host = Host::new().context("Close ButterCap before testing its SDK")?;
     // SAFETY: This test uses our own freshly built DLL at a fixed absolute
@@ -20,6 +33,7 @@ pub fn run(path: &Path) -> Result<()> {
             Library::new(path).with_context(|| format!("Unable to load {}", path.display()))?;
         let create = module.get::<extern "C" fn(u32) -> *mut c_void>(b"fp_create")?;
         let wait = module.get::<unsafe extern "C" fn(*mut c_void) -> u32>(b"fp_wait")?;
+        let begin_frame = module.get::<BeginFrame>(b"fp_begin_frame")?;
         let reset = module.get::<unsafe extern "C" fn(*mut c_void)>(b"fp_reset")?;
         let destroy = module.get::<unsafe extern "C" fn(*mut c_void)>(b"fp_destroy")?;
         ensure!(
@@ -75,6 +89,39 @@ pub fn run(path: &Path) -> Result<()> {
                 }
                 reset(instance);
             }
+            // Check the public DLL and actual pipe together. A report of 1
+            // overrides the manual multiplier. Zero restores the profile.
+            host.set_limit_with_multiplier(&path, 90_000, 2);
+            for (factor, expected) in [(3, 30_000), (1, 60_000), (0, 45_000)] {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    ensure!(
+                        Instant::now() < deadline,
+                        "SDK multiplier {factor} timed out"
+                    );
+                    let mut callback_rate = u32::MAX;
+                    let rate = begin_frame(
+                        instance,
+                        factor,
+                        Some(fallback),
+                        std::ptr::from_mut(&mut callback_rate).cast(),
+                    );
+                    ensure!(callback_rate == rate, "SDK callback and limiter disagree");
+                    if rate == expected
+                        && host.sessions().iter().any(|session| {
+                            let reading = session.read(90_000);
+                            session.pid == std::process::id()
+                                && reading.applied
+                                && reading.frame_multiplier == factor
+                                && reading.frames.samples.len() >= 5
+                        })
+                    {
+                        println!("SDK multiplier {factor}, base rate {rate} milli-FPS");
+                        break;
+                    }
+                }
+                reset(instance);
+            }
             drop(host);
             let deadline = Instant::now() + Duration::from_secs(2);
             while wait(instance) != 60_000 {
@@ -86,6 +133,8 @@ pub fn run(path: &Path) -> Result<()> {
         destroy(instance);
         result?;
     }
-    println!("PASS SDK exports, local ceiling, live profile, CSV, shutdown");
+    println!(
+        "PASS SDK exports, local ceiling, live profile, CSV, pre-input callback, frame generation, shutdown"
+    );
     Ok(())
 }

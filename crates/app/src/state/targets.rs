@@ -1,6 +1,7 @@
 //! Match the dashboard to a live session or saved profile. Several instances
 //! can share one profile, but each graph belongs to a single connection.
 use super::{Controller, Panel};
+use crate::i18n::tr;
 use buttercap_controller::same_path;
 use buttercap_ipc::{FrameSource, Session};
 use std::{
@@ -87,6 +88,7 @@ impl Target {
                 if matches!(
                     s.source,
                     FrameSource::DxgiInjection
+                        | FrameSource::DirectDrawInjection
                         | FrameSource::D3d8Injection
                         | FrameSource::D3d9Injection
                         | FrameSource::OpenGlInjection
@@ -126,6 +128,14 @@ impl Controller {
     }
 
     pub fn active_detail(&self) -> String {
+        if let Some(app) = self.detected() {
+            return format!(
+                "{}  ·  PID {}  ·  {}",
+                tr("Detected"),
+                app.pid,
+                tr("Click Attach to connect")
+            );
+        }
         if self.active.session.is_none()
             && let Some(capture) = &self.frozen
         {
@@ -177,9 +187,40 @@ impl Controller {
                 });
             }
         }
+        // A recognised game can be offered before its first profile.
+        // Discovery never persists a path or starts an integration.
+        if self.settings.follow {
+            for app in self.steam.recognised_games() {
+                if (app.pid == self.steam.foreground || same_path(&app.path, &self.active.path))
+                    && !targets.iter().any(|t| same_path(&t.path, &app.path))
+                {
+                    targets.push(Target {
+                        path: app.path.clone(),
+                        demo: false,
+                        session: None,
+                    });
+                }
+            }
+        }
         self.running_games = self.steam.rows(&targets, |path| {
             self.launches.iter().any(|game| same_path(&game.path, path))
         });
+        let foreground = self.steam.foreground;
+        let book = &self.book;
+        self.running_games.sort_by_cached_key(|row| match row {
+            crate::running::Row::Process(app) if app.pid == foreground || app.redirected => 0,
+            crate::running::Row::Target(_) => 1,
+            crate::running::Row::Process(app)
+                if app.game_layout
+                    || book.entries().any(|(p, _)| same_path(p, &app.path))
+                    || self.steam.title_for(&app.path).is_some() =>
+            {
+                1
+            }
+            _ => 2,
+        });
+        let changed = foreground != self.last_foreground;
+        self.last_foreground = foreground;
         self.targets = targets;
         // A frozen graph belongs to its original session. Do not silently
         // retitle its samples when a renderer exits or another copy connects.
@@ -216,7 +257,23 @@ impl Controller {
         } else if self.waiting_demo {
             choice = targets.iter().find(|t| t.demo);
             self.waiting_demo = choice.is_some_and(|t| t.session.is_none()) && self.demo.is_some();
+        } else if changed
+            && self.settings.follow
+            && self.panel == Panel::Main
+            && let Some(focused) = targets.iter().find(|t| {
+                t.session
+                    .as_ref()
+                    .is_some_and(|s| s.pid == foreground && s.attached())
+                    || (t.session.is_none()
+                        && self
+                            .steam
+                            .foreground_process()
+                            .is_some_and(|p| same_path(&t.path, &p.path)))
+            })
+        {
+            choice = Some(focused);
         } else if new_client
+            && self.settings.follow
             && self.active.demo
             && self.demo.is_none()
             && self.active.session.is_none()
@@ -239,6 +296,7 @@ impl Controller {
     }
     pub fn select(&mut self, index: usize) {
         if let Some(target) = self.targets.get(index).cloned() {
+            self.last_foreground = self.steam.foreground;
             self.waiting_demo = false;
             self.pending_pid = None;
             if self.book.remember(&target.path) {

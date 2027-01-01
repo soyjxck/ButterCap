@@ -1,6 +1,17 @@
 # ButterCap user guide
 
-ButterCap runs on Windows x64. Extract the complete ZIP to a folder you can write to and start **ButterCap.exe** as a normal user. Keep the app, demo, `graphics` and `vulkan` folders together. The standalone package needs no ReShade installation. Your settings go into `profiles.json` beside the app.
+ButterCap runs on Windows x64. Extract the complete ZIP to a folder you can write to and start **ButterCap.exe** as a normal user. Keep the app, demo, `graphics` and `vulkan` folders together. The standalone package needs no ReShade installation. Game profiles go into `profiles.json` beside the app.
+
+## Settings and shortcuts
+
+Open **Settings** with the sliders icon next to Theme or press **Ctrl+,**. ButterCap saves your choices in `ButterCap.settings.json`. Language changes take effect immediately. The dashboard, main controls and tray have 31 language choices. Longer instructions, diagnostic messages and some dynamic labels remain in English. Windows needs a font for the chosen script.
+
+- **Always on top** pins the dashboard above ordinary windows. Exclusive fullscreen can cover it.
+- **Minimize to tray** keeps the controller running in the notification area. Open the icon to restore it, or right-click to adjust the selected limit, pin the dashboard or quit. Closing the window exits.
+- **Start with Windows** registers this copy for the current user with `--tray`. This is off initially. Turn it off before moving or deleting this folder. Launching the same copy again restores its window.
+- **Follow foreground games** selects the focused connected game, saved game or recognised game window. It keeps your frozen capture, and manual selection wins until the focus changes. Turn this off to keep control on a specific game.
+- **Global hotkeys** use **Alt+Shift+L** to toggle the selected profile, **Alt+Shift+Up/Down** to raise or lower its limit by 1 FPS, and **Alt+Shift+B** to show or hide the controller. Turn these off if another program needs those keys.
+- **Gamepad controls** are optional. With an XInput controller, press **View + Menu** together to show or hide ButterCap. On the focused dashboard use **A** to toggle, **B** to minimize, the D-pad up/down to adjust FPS and **LB/RB** to switch games.
 
 ## Appearance
 
@@ -12,7 +23,7 @@ Open **Guide** or press **F1**. A complete Windows build checks for a newer stab
 
 1. Choose **Check for updates** to check manually. If a newer version is available, the **Guide** button reads **Update**.
 2. Select **Download update**. ButterCap checks the size and SHA-256 digest against GitHub’s release metadata, then verifies the ZIP's project signature with its built-in public key. Closing the app before installation discards the download.
-3. Close Orbit and connected games. If you installed a managed DXGI proxy, use **Remove proxy** in the original version before upgrading. See [removal and recovery](#troubleshooting-and-removal).
+3. Close Orbit and connected games. Remove any installed ButterCap ReShade add-on first. If you installed a managed DXGI proxy, use **Remove proxy** in the original version before upgrading. See [removal and recovery](#troubleshooting-and-removal).
 4. Choose **Install & restart**. ButterCap closes and a helper replaces the files from the Windows ZIP, then reopens the app. The previous build stays in a `ButterCap-backup-…` folder. Profiles, theme preferences and CSV exports stay in the active folder. If an update stops partway through, the next startup checks the saved recovery record and restores the previous package when needed. Keep the backup and recovery record until that succeeds. The helper and downloaded ZIP remain in a `.buttercap-worker-…` folder.
 
 The update needs write access and a complete portable folder. If the package layout changes, download and extract the complete ZIP manually. If you are upgrading from v0.5.0, use this manual route once. That release predates the updater.
@@ -25,6 +36,8 @@ With the Orbit window focused, **Space** pauses or resumes it and **Esc** closes
 
 ## Running games
 
+When **Detected** appears on your dashboard, use **Attach** beside the game to connect to the identified process. Check that the executable and PID match the game first.
+
 Choose **Attach** in the title bar or press **Ctrl+R**. ButterCap lists connected games, visible open applications and Steam titles. The number on the button counts the entries. The list updates automatically.
 
 | What you see | What you can do |
@@ -36,9 +49,15 @@ Choose **Attach** in the title bar or press **Ctrl+R**. ButterCap lists connecte
 
 **Attach** keeps an existing profile’s launch method. If two copies of the same game are running, the graph follows the PID you chose when it connects, unless you have since selected another application.
 
-ButterCap sends an enabled cap as soon as a game connects with the matching executable path, even when another graph is selected. Attaching checks the selected PID's executable path and architecture before loading the hook. A successful hook still needs the game to present through Direct3D 8–12 or desktop OpenGL. **Detach** lasts for one connection. A fresh connection uses the saved profile again. Switch the profile **Off** to keep the limit off for future connections and release it for all attached copies.
+ButterCap sends an enabled cap as soon as a game connects with the matching executable path, even when another graph is selected. Attaching checks the selected PID's executable path and architecture before loading the hook. A successful hook still needs the game to present through DirectDraw, Direct3D 8–12 or desktop OpenGL. **Detach** lasts for one connection. A fresh connection uses the saved profile again. Switch the profile **Off** to keep the limit off for future connections and release it for all attached copies.
+
+For games without a profile, ButterCap looks for common installation markers near the foreground EXE. These include a Unity player and its matching data folder, packaged Unreal builds, Microsoft Game configuration, Epic, GOG Galaxy and Steam files. These hints can also match other apps. They suggest a window for **Attach**. They never start a game, create a profile or connect on their own.
 
 Steam detection reads the current user's local Steam status and library metadata every few seconds. It can include Steam tools or stale entries. Unavailable library information can leave a numeric Steam app ID in the list. The folder helps identify the title and open the file picker. Only the full EXE path selects a limit.
+
+For packaged Windows games, ButterCap checks the package family and looks for the game window inside a shared Windows frame. A package listing does not grant access. Restricted titles may be unavailable. No elevation, permission changes or files inside WindowsApps are required for discovery.
+
+ButterCap checks for common anti-cheat executables and installation files before a runtime attachment, Vulkan or managed proxy launch, proxy installation or ReShade installation. When the check finds a match it blocks the operation. A running protection service can also block another game. These checks can miss protection and cannot make an online game safe. Only use integrations with permitted offline games.
 
 The open application list includes visible windows in the current Windows session whose executable paths and 32-bit or 64-bit PE files can be read. Games without a titled visible window and processes protected by Windows may not appear. A process can reject or bypass a hook. Use only trusted offline games that permit in-process hooks and have no anti-cheat. Check for **Live** and the measured FPS.
 
@@ -51,6 +70,18 @@ Use only an offline game that permits the chosen method and has no anti-cheat. U
 3. Choose a preset. For another value, select **Later**, edit the number on the dashboard, and open **Play options**. Each new game starts with the limit off.
 4. Check the EXE and choose **Launch game**. Only this button starts the selected program. Hover over the EXE to see its full path. Selecting a file or opening an old profile never starts a game.
 5. For live control, confirm **Live**, the API and the process ID before adjusting the cap. **Starting** means ButterCap has launched the program and is waiting for the first connection. A saved limit by itself cannot control a running game.
+
+### Advanced game options
+
+Open **Game setup → Advanced** on the rendering EXE's profile.
+
+**Frame generation** uses the FPS field as the desired output rate. Choose the total multiplier including the real frame. At 120 FPS with 3× generation, ButterCap requests 40 base FPS. Use 2× for a matching Smooth Motion configuration. Leave this off for a renderer that already calls ButterCap on every output frame. The minimum base request is 10 FPS. The graph and CSV describe real callback intervals and the base request. ButterCap cannot guarantee how many frames reach the monitor.
+
+Participating SDK games can report their current factor, including 1× when generation is disabled. This overrides the manual choice. The optional pre-input SDK adapters integrate Reflex, AMD Anti-Lag 2 and Intel XeLL in engines that supply the required contexts. See `sdk/Latency.md`. Choosing a multiplier does not enable a vendor feature.
+
+**Choose launcher** links the window of a launcher or emulator to the exact rendering executable selected for this profile. Start the game normally. When one matching process is available ButterCap follows that process, including if its own window is hidden. If several copies match, select the intended PID in **Attach**. The link never starts an executable. A connected renderer gets its saved limit automatically. For an unconnected game, confirm **Attach**. Vulkan still requires a Vulkan-enabled launch.
+
+**ReShade** is optional. For an existing installation with full add-on support, the default add-on directory and a local `ReShade.ini`, close the game and use **Install add-on**. Start from the usual shortcut or the **DX / OpenGL** launch option. Avoid simultaneous limiters. Use **Remove add-on** with the same ButterCap build before updating or removing it. The controller checks the file contents before removal. It leaves custom directories, other versions and conflicting files alone.
 
 ### Live Vulkan
 
@@ -79,15 +110,15 @@ Choose this for a game that already supports ButterCap directly or through an ap
 
 ### Runtime hook
 
-Use **Runtime hook** for a trusted offline 32-bit or 64-bit Direct3D 8, 9, 10, 11 or 12 game, or a desktop WGL OpenGL game, without anti-cheat. The selected EXE must use the standard Windows presentation interfaces. This follows the runtime loading technique used by GlassCap and is included under the MIT attribution in the package. From the setup panel, **Launch game** starts the selected EXE and loads the hook into that child. From **Running games**, **Attach** loads the hook into the selected visible process. For a 32-bit target, the x64 controller starts the bundled `ButterCapInjector32.exe` helper, which performs the remote LoadLibraryW call from a 32-bit process.
+Use **Runtime hook** for a trusted offline 32-bit or 64-bit DirectDraw game, Direct3D 8, 9, 10, 11 or 12 game, or a desktop WGL OpenGL game, without anti-cheat. The selected EXE must use the standard Windows presentation interfaces. This follows the runtime loading technique used by GlassCap and is included under the MIT attribution in the package. From the setup panel, **Launch game** starts the selected EXE and loads the hook into that child. From **Running games**, **Attach** loads the hook into the selected visible process. For a 32-bit target, the x64 controller starts the bundled `ButterCapInjector32.exe` helper, which performs the remote LoadLibraryW call from a 32-bit process.
 
 1. For an already running game, open **Running games** and choose **Attach** on its visible window. For a new launch, select its actual rendering EXE, choose **Runtime hook**, then **Launch game**.
 2. ButterCap checks the PID's full executable path and architecture, writes the absolute hook path into the process and calls LoadLibraryW through a remote thread.
 3. The loaded hook probes DXGI for Direct3D 10–12, and creates small throwaway Direct3D 8 and 9 devices to locate their presentation methods. It also hooks Windows `SwapBuffers` and `wglSwapLayerBuffers`, pacing calls only when the supplied DC is the current WGL DC. It then connects to ButterCap's local named pipe. The cap can change live.
 
-No game-directory DLL is installed. The hook remains loaded until the game exits. A protected process, an elevated game, an anti-cheat system, security software, a custom loader, or a renderer outside Direct3D 8–12 and desktop WGL OpenGL can prevent the connection. The Running games list is limited to visible windows in the current Windows session. The hook affects only the process whose row you select.
+No game-directory DLL is installed. The hook remains loaded until the game exits. A protected process, an elevated game, an anti-cheat system, security software, a custom loader, or a renderer outside DirectDraw, Direct3D 8–12 and desktop WGL OpenGL can prevent the connection. The running list also includes configured launcher matches when the renderer has no visible window. The hook affects only the process whose row you select.
 
-Direct3D 8 hooks device `Present` and `EndScene`. Direct3D 9 hooks device and swap-chain `Present`, plus `PresentEx` for D3D9Ex. Both hook the code addresses returned by temporary devices directly. Desktop OpenGL hooks the GDI `SwapBuffers` and WGL `wglSwapLayerBuffers` entry points. These paths measure CPU-side handoff to the graphics runtime, not GPU completion or display scanout. ButterCap does not install a graphics DLL beside the game or modify a driver profile. DirectDraw, Direct3D 7 and earlier, EGL, custom renderers and API translation layers are not covered by these hooks. A game can reject or bypass a hook, and no method is safe to use with anti-cheat.
+Direct3D 8 hooks device `Present` and `EndScene`. Direct3D 9 hooks device and swap-chain `Present`, plus `PresentEx` for D3D9Ex. Both hook the code addresses returned by temporary devices directly. Desktop OpenGL hooks the GDI `SwapBuffers` and WGL `wglSwapLayerBuffers` entry points. These paths measure CPU-side handoff to the graphics runtime, not GPU completion or display scanout. ButterCap does not install a graphics DLL beside the game or modify a driver profile. DirectDraw supports synchronous primary flips and qualifying primary blits. It skips offscreen, nonblocking and color-keyed copies. Lock/Unlock drawing, Direct3D 7 and earlier, EGL, custom renderers and API translation layers are not covered by these hooks. A game can reject or bypass a hook, and no method is safe to use with anti-cheat.
 
 ### Managed DXGI proxy
 
@@ -95,7 +126,7 @@ Use **DXGI proxy** for a trusted offline Direct3D 10, 11 or 12 game that has no 
 
 1. Close the game and select its actual rendering EXE.
 2. Choose **DXGI proxy**, then click **Install proxy**. ButterCap copies the matching x64 or x86 `ButterCapDxgiProxy.dll` to the game directory as `dxgi.dll`.
-3. If the directory already contains `dxgi.dll`, ButterCap saves it as `dxgi.dll.buttercap-original` and records ownership in `ButterCap.dxgi.proxy.json`.
+3. ButterCap refuses to replace an active ReShade proxy. For another existing `dxgi.dll`, ButterCap saves it as `dxgi.dll.buttercap-original` and records ownership in `ButterCap.dxgi.proxy.json`.
 4. Click **Launch game**. The game loads the proxy normally on startup. The proxy forwards the system `C:\Windows\System32\dxgi.dll` (or the 32-bit system directory), probes DXGI's swap-chain vtable, and detours `Present` and `Present1` inside that process. The existing ButterCap limiter and named pipe provide live cap changes and frame-time samples.
 
 The proxy covers DXGI swap chains used by Direct3D 10, 11 and 12. It does not add a renderer, intercept Direct3D 9, OpenGL, Vulkan, presentation done through a custom path, or a game that uses an absolute `dxgi.dll` load. It measures CPU-side handoff to DXGI, not display scanout or GPU completion. A game can reject, bypass or detect the proxy; no method is safe to use with anti-cheat.
@@ -166,7 +197,7 @@ Changing the limit starts a fresh graph. **Applying** means the client has not a
 
 **Profiles do not save.** Use a writable folder. An unreadable or unsupported `profiles.json` is preserved and changes apply only to the current session. Close ButterCap, back up the file and move it aside to start fresh.
 
-**Before replacing or deleting ButterCap**, close the games and remove any managed DXGI proxies using **Remove proxy** in the build that installed them. Keep that build until removal succeeds. It compares the installed DLL with its own copy, which can differ between releases. If you already upgraded, open the matching older release from a separate folder to perform removal. Preserve any original backup and ownership file if removal reports a mismatch.
+**Before replacing or deleting ButterCap**, turn off Windows startup, close the games, remove ButterCap ReShade add-ons and remove any managed DXGI proxies using **Remove proxy** in the build that installed them. Keep that build until removal succeeds. It compares the installed DLL with its own copy, which can differ between releases. If you already upgraded, open the matching older release from a separate folder to perform removal. Preserve any original backup and ownership file if removal reports a mismatch.
 
 **Forget a game.** Choose **Game setup** or **Play options** and then **Forget profile**. This clears the saved profile and releases a connected live cap. It leaves game files, including any managed proxy and backup, in place. A startup-only limit remains under the game’s control until you exit it.
 

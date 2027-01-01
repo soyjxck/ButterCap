@@ -104,9 +104,10 @@ Direct3D 9Ex probe locates `PresentEx`. OpenGL uses the system GDI
 `SwapBuffers` and OpenGL `wglSwapLayerBuffers` functions. The detours check
 the current WGL DC and pace only swaps for that context. D3D9 and OpenGL use
 distinct `D3d9Injection` and `OpenGlInjection` telemetry sources. These hooks
-cover standard Windows D3D9 and desktop WGL presentation paths. DirectDraw,
-older Direct3D, EGL, custom implementations and translation layers can bypass
-them; CPU-side waits do not measure GPU completion or display scanout.
+cover standard Windows D3D9 and desktop WGL presentation paths. A separate
+[DirectDraw path](DirectDraw.md) checks for synchronous flips or qualifying
+blits to a primary surface. Older Direct3D, EGL, custom implementations and
+translation layers can bypass the timing callbacks.
 
 ### Standalone Vulkan layer
 
@@ -126,7 +127,7 @@ The controller builds arguments from a fixed list of supported engine switches a
 
 ### Previous integrations
 
-The legacy ReShade adapter has its own registration and window-selection logic. It is excluded from the standalone Windows archive. Existing adapters can still report data over the same pipe. The controller detects a legacy ButterCap add-on beside the game and avoids starting a second limiter. Custom locations cannot be detected reliably.
+The legacy ReShade adapter has its own registration and window-selection logic. The portable package includes both optional adapters under `addons`. Existing adapters can still report data over the same pipe. The controller detects a legacy ButterCap add-on beside the game and avoids starting a second limiter. Custom locations cannot be detected reliably.
 
 ## Local communication
 
@@ -140,15 +141,17 @@ All wire fields are little-endian 32-bit integers. Reports begin with five field
 
 | Word | Meaning |
 | --- | --- |
-| 0 | ASCII `FPP2` for SDK, `FPG2` for presentation DLLs or `FPA2` for layer and plug-in clients |
-| 1 | Local ceiling for `FPP2`, packed API and ceiling for `FPG2`, or a source ID for `FPA2` |
+| 0 | ASCII `FPP2` or `FPF2` for SDK, `FPG2` for presentation DLLs or `FPA2` for layer and plug-in clients |
+| 1 | Local ceiling for `FPP2`, multiplier and ceiling for `FPF2`, packed API and ceiling for `FPG2`, or a source ID for `FPA2` |
 | 2 | Acknowledged controller request in milli-FPS |
 | 3 | Sample count |
 | 4 | Dropped sample count since the previous packet |
 
-`FPG2` carries the graphics API in the upper eight bits and the local ceiling in the lower 24 bits. API values 9–12 denote the Direct3D versions and 13 denotes OpenGL. `FPA2` uses 9–14 for legacy add-ons including Vulkan, 15 for the standalone Vulkan layer, 24 for the Godot Direct3D 12 callback, 25 for the Godot OpenGL callback, 26 for the managed DXGI proxy, 27 for runtime DXGI injection, 28 for runtime Direct3D 8, 29 for runtime Direct3D 9 and 30 for runtime OpenGL. The controller rejects unknown source identifiers and invalid ceilings.
+`FPG2` carries the graphics API in the upper eight bits and the local ceiling in the lower 24 bits. API values 9–12 denote the Direct3D versions and 13 denotes OpenGL. `FPA2` uses 9–14 for legacy add-ons including Vulkan, 15 for the standalone Vulkan layer, 24 for the Godot Direct3D 12 callback, 25 for the Godot OpenGL callback, 26 for the managed DXGI proxy, 27 for runtime DXGI injection, 28 for runtime Direct3D 8, 29 for runtime Direct3D 9, 30 for runtime OpenGL and 31 for DirectDraw. The controller rejects unknown source identifiers and invalid ceilings.
 
-The reply is `FPP2` followed by the requested rate. Each connection or rate change gets a new local generation. The worker omits samples and overflow counts from earlier generations. The controller starts a fresh history when the acknowledged request changes. The SDK wire layout and version 1 JSON profile format are preserved.
+`FPF2` is an optional [SDK report](Latency.md) with the known output multiplier (1–8) in the high byte and a base FPS ceiling in the remaining 24 bits. Unknown factors keep the original `FPP2` format. The host applies the reported multiplier or the profile fallback once, before sending the base limit. Every fresh multiplier starts a separate timing window.
+
+The reply is `FPP2` followed by the requested rate. Each connection or rate change gets a new local generation. The worker omits samples and overflow counts from earlier generations. The controller starts a fresh history when the acknowledged request changes. Existing `FPP2` clients and saved profiles remain supported. Profiles can now include a launcher path and a default output multiplier.
 
 ## Dashboard and storage
 

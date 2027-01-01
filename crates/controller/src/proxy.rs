@@ -126,19 +126,39 @@ fn verify_manifest(manifest: &ProxyManifest, image: &GameImage) -> io::Result<()
     Ok(())
 }
 
+fn read_dll(path: &Path) -> io::Result<Vec<u8>> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_COMPARE {
+        return Err(io::Error::other(
+            "Expected a regular, reasonably sized DLL.",
+        ));
+    }
+    fs::read(path)
+}
+
 fn same_bytes(left: &Path, right: &Path) -> io::Result<bool> {
-    let read = |path: &Path| -> io::Result<Vec<u8>> {
-        let size = fs::symlink_metadata(path)?.len();
-        if size > MAX_COMPARE {
-            return Err(io::Error::other(
-                "Refusing to compare an unexpectedly large DLL.",
-            ));
-        }
-        fs::read(path)
-    };
-    let left = read(left)?;
-    let right = read(right)?;
-    Ok(left == right)
+    Ok(read_dll(left)? == read_dll(right)?)
+}
+
+// ReShade commonly owns the game's dxgi.dll. Renaming it as an inert backup
+// would disable it. Check the adjacent config and the add-on API export name
+// (including before first launch) without loading an untrusted game DLL.
+fn check_unmanaged(target: &Path, source: &Path) -> io::Result<()> {
+    let bytes = read_dll(target)?;
+    if bytes == read_dll(source)? {
+        return Err(io::Error::other(
+            "A matching dxgi.dll exists without ButterCap ownership metadata. Check the game folder.",
+        ));
+    }
+    const EXPORT: &[u8] = b"ReShadeRegisterAddon\0";
+    if target.with_file_name("ReShade.ini").try_exists()?
+        || bytes.windows(EXPORT.len()).any(|window| window == EXPORT)
+    {
+        return Err(io::Error::other(
+            "ReShade may use this dxgi.dll. Choose Runtime hook to keep ReShade in place.",
+        ));
+    }
+    Ok(())
 }
 
 fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
@@ -178,12 +198,8 @@ pub fn state(image: &GameImage, folder: &Path) -> io::Result<DxgiProxyState> {
     let paths = paths(image)?;
     let source = package_proxy(image, folder)?;
     if !paths.manifest.symlink_metadata().is_ok_and(|m| m.is_file()) {
-        if paths.target.symlink_metadata().is_ok_and(|m| m.is_file())
-            && same_bytes(&paths.target, &source)?
-        {
-            return Err(io::Error::other(
-                "A matching dxgi.dll exists without ButterCap ownership metadata; remove it manually or choose another game folder.",
-            ));
+        if paths.target.try_exists()? {
+            check_unmanaged(&paths.target, &source)?;
         }
         return Ok(DxgiProxyState::NotInstalled);
     }
@@ -208,7 +224,7 @@ pub fn is_installed(image: &GameImage, folder: &Path) -> io::Result<bool> {
     Ok(state(image, folder)? == DxgiProxyState::Installed)
 }
 
-fn process_running(image: &GameImage) -> io::Result<bool> {
+pub(crate) fn process_running(image: &GameImage) -> io::Result<bool> {
     // This is a read-only snapshot used only to avoid replacing a DLL while
     // its selected executable is alive.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -276,6 +292,7 @@ pub fn install(image: &GameImage, folder: &Path) -> io::Result<()> {
         ));
     }
     if had_original {
+        check_unmanaged(&paths.target, &source)?;
         copy_verified(&paths.target, &paths.original)?;
     }
     let result = (|| {
@@ -334,6 +351,71 @@ pub fn remove(image: &GameImage, folder: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserve_reshade_but_allow_removing_an_owned_proxy() {
+        let folder = crate::test_dir("reshade-proxy");
+        let image = GameImage {
+            path: folder.join("game.exe"),
+            bits: 64,
+        };
+        let paths = paths(&image).unwrap();
+        let package = folder.join("graphics/x64");
+        fs::create_dir_all(&package).unwrap();
+        // Only the architecture probe reads this fixture. It is never loaded.
+        let mut pe = [0u8; 90];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60] = 64;
+        pe[64..68].copy_from_slice(b"PE\0\0");
+        pe[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+        pe[84] = 2;
+        pe[86..88].copy_from_slice(&0x2002u16.to_le_bytes());
+        pe[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
+        fs::write(package.join(PROXY_FILE), pe).unwrap();
+        let reshade = b"fixture\0ReShadeRegisterAddon\0more";
+        fs::write(&paths.target, reshade).unwrap();
+        assert!(
+            state(&image, &folder)
+                .unwrap_err()
+                .to_string()
+                .contains("ReShade")
+        );
+        assert!(
+            install(&image, &folder)
+                .unwrap_err()
+                .to_string()
+                .contains("ReShade")
+        );
+        assert_eq!(fs::read(&paths.target).unwrap(), reshade);
+        assert!(!paths.original.exists() && !paths.manifest.exists() && !paths.temporary.exists());
+
+        fs::write(&paths.target, b"old proxy").unwrap();
+        fs::write(folder.join("ReShade.ini"), b"").unwrap();
+        assert!(
+            state(&image, &folder)
+                .unwrap_err()
+                .to_string()
+                .contains("ReShade")
+        );
+        // Older ButterCap builds could replace ReShade. Existing owners
+        // must still be able to restore the original file with this build.
+        fs::write(&paths.target, pe).unwrap();
+        fs::write(&paths.original, reshade).unwrap();
+        fs::write(
+            &paths.manifest,
+            serde_json::to_vec(&ProxyManifest {
+                version: MANIFEST_VERSION,
+                executable: image.path.clone(),
+                had_original: true,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state(&image, &folder).unwrap(), DxgiProxyState::Installed);
+        remove(&image, &folder).unwrap();
+        assert_eq!(fs::read(paths.target).unwrap(), reshade);
+        assert!(!paths.manifest.exists() && !paths.original.exists());
+    }
 
     #[test]
     fn managed_names_stay_inside_the_selected_directory() {

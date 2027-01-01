@@ -1,5 +1,5 @@
 //! Exercise the actual user-facing Vulkan launch flow with a private renderer.
-//! The verification folder needs neither an installed game nor any add-on.
+//! The verification folder needs neither an installed game nor ReShade.
 use crate::{X64, cargo};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -19,6 +19,8 @@ pub fn run(root: &Path) -> Result<()> {
         &[
             "-p",
             "buttercap-orbit",
+            "-p",
+            "buttercap-addon",
             "-p",
             "buttercap-graphics-test",
             "-p",
@@ -41,6 +43,11 @@ pub fn run(root: &Path) -> Result<()> {
     fs::create_dir(&dir)?;
     fs::create_dir(&game)?;
     fs::create_dir(dir.join("dx"))?;
+    fs::create_dir(dir.join("addons"))?;
+    // A minimal local fixture exercises installation and removal only.
+    // The renderer does not load ReShade. The legacy suite tests that path.
+    let config = "[ADDON]\nAddonPath=.\\\n";
+    fs::write(game.join("ReShade.ini"), config)?;
     crate::package::stage_graphics(root, &dir, 64)?;
     crate::package::stage_layer(root, &dir, 64)?;
     println!("Desktop check  {}", dir.display());
@@ -48,6 +55,7 @@ pub fn run(root: &Path) -> Result<()> {
     for (source, destination) in [
         ("ButterCap.exe", "ButterCap.exe"),
         ("ButterCapDemo.exe", "ButterCapDemo.exe"),
+        ("buttercap_addon.dll", "addons/ButterCap.addon64"),
         ("vulkan_test.exe", "game/LocalGraphicsTest.exe"),
         ("graphics_test.exe", "dx/DirectXGame.exe"),
     ] {
@@ -106,8 +114,10 @@ pub fn run(root: &Path) -> Result<()> {
         "Unexpected frozen CSV contents"
     );
     ensure!(
-        game.join("intervals-us.txt").is_file() && fs::read_dir(&game)?.count() == 2,
-        "Only the renderer and its own timing log belong in the test game directory"
+        game.join("intervals-us.txt").is_file()
+            && fs::read_dir(&game)?.count() == 3
+            && fs::read_to_string(game.join("ReShade.ini"))? == config,
+        "The renderer should leave only its timing log and preserve the ReShade config"
     );
     let dx = dir.join("dx");
     ensure!(

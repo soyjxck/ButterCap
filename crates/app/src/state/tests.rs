@@ -136,3 +136,72 @@ fn attach_follows_the_chosen_process_until_another_selection() {
     assert_eq!(app.active.id(), Some(first_id));
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+#[ignore = "Requires the local ButterCap endpoint to be free"]
+fn frame_generation_uses_reported_factor_once_and_freezes_the_base_request() {
+    let dir = fixture();
+    let mut model = Controller::new(dir.path().into()).unwrap();
+    let client = Client::new(0, FrameSource::Sdk).unwrap();
+    until(|| client.request() == Some(0));
+    model.refresh_targets();
+    model.set_attached(model.active.id().unwrap(), true);
+    model.rate(120_000);
+    model.save_options(None, 2);
+    until(|| client.request() == Some(60_000));
+    client.set_frame_multiplier(3);
+    until(|| {
+        client.report(40_000, 25_000, 10_000);
+        model.read();
+        client.request() == Some(40_000) && !model.frames.samples.is_empty()
+    });
+    assert_eq!(model.graph_limits(), (40_000, 0));
+    assert_eq!(model.frames.fps, 40.);
+    model.freeze();
+    client.set_frame_multiplier(1);
+    until(|| client.request() == Some(120_000));
+    model.read();
+    let mut csv = Vec::new();
+    model.write_csv(&mut csv).unwrap();
+    assert!(
+        String::from_utf8(csv)
+            .unwrap()
+            .lines()
+            .skip(1)
+            .all(|l| l.contains(",40,0,"))
+    );
+    assert_eq!(model.multiplier(), 3);
+    model.freeze();
+    assert_eq!(model.graph_limits(), (120_000, 0));
+    client.set_frame_multiplier(0);
+    until(|| client.request() == Some(60_000));
+    model.read();
+    assert_eq!(model.base_request(), 60_000);
+    assert_eq!(model.profile().request(), 120_000);
+}
+
+#[test]
+#[ignore = "Requires the local ButterCap endpoint to be free"]
+fn foreground_switching_respects_manual_selection_and_disabled_preference() {
+    let dir = fixture();
+    let mut app = Controller::new(dir.path().into()).unwrap();
+    let client = Client::new(0, FrameSource::Sdk).unwrap();
+    until(|| client.request() == Some(0));
+    app.refresh_targets();
+    let pid = std::process::id();
+    let demo = app.targets.iter().position(|t| t.demo).unwrap();
+    app.select(demo);
+    app.settings.follow = false;
+    app.steam.foreground = pid;
+    app.refresh_targets();
+    assert!(app.active.demo);
+    app.steam.foreground = 0;
+    app.refresh_targets();
+    app.settings.follow = true;
+    app.steam.foreground = pid;
+    app.refresh_targets();
+    assert_eq!(app.active.session.as_ref().unwrap().pid, pid);
+    app.select(demo);
+    app.refresh_targets();
+    assert!(app.active.demo);
+}

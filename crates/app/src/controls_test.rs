@@ -189,3 +189,38 @@ fn dashboard_pointer_keyboard_and_persistence() {
         }
     );
 }
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
+fn settings_and_game_options_work_through_the_dashboard() {
+    use crate::shell::Action;
+    let dir = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
+    let mut test = Harness::new(dir.path().to_owned());
+    test.click(290., 28.);
+    assert!(test.app.model.panel == Panel::Settings);
+    test.key(Key::Escape, Modifiers::NONE);
+    test.key(Key::Comma, Modifiers::CTRL);
+    assert!(test.app.model.panel == Panel::Settings);
+    test.key(Key::Escape, Modifiers::NONE);
+    test.app.apply_action(Action::TogglePin);
+    assert!(crate::settings::Settings::read(dir.path()).unwrap().topmost);
+    test.app.apply_action(Action::ToggleLimit);
+    assert_eq!(test.app.model.profile().request(), 0);
+    test.app.apply_action(Action::Step(-1000));
+    assert_eq!(test.app.model.profile().request(), 116_000);
+    let game = dir.path().join("Game.exe");
+    fs::copy(std::env::current_exe().unwrap(), &game).unwrap();
+    test.app.model.add_game(&game);
+    test.draw(vec![]);
+    test.draw(vec![]);
+    test.click(280., 576.);
+    assert!(test.app.model.panel == Panel::Options);
+    test.app.model.save_options(None, 2);
+    test.draw(vec![]);
+    assert_eq!(Book::open(dir.path()).multiplier(&game), 2);
+    test.click(593., 576.);
+    assert!(test.app.model.panel == Panel::Setup);
+    test.key(Key::Escape, Modifiers::NONE);
+    test.app.apply_action(Action::NextTarget(1));
+    assert!(test.app.model.active.demo);
+}

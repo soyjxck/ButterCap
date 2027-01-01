@@ -20,6 +20,8 @@ use windows_sys::Win32::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stage {
     Idle,
+    Settings,
+    Advanced,
     Guide,
     Setup,
     GameOption,
@@ -143,6 +145,10 @@ impl Run {
             self.last_report = 0;
             self.stage = match self.stage {
                 Stage::Idle => {
+                    model.panel = Panel::Settings;
+                    Stage::Settings
+                }
+                Stage::Settings => {
                     model.panel = Panel::Guide;
                     Stage::Guide
                 }
@@ -155,6 +161,23 @@ impl Run {
                     Stage::Setup
                 }
                 Stage::Setup => {
+                    model.open_options();
+                    model.save_options(None, 2);
+                    Stage::Advanced
+                }
+                Stage::Advanced => {
+                    use buttercap_controller::AddonStatus;
+                    assert_eq!(model.addon.as_ref().unwrap().status(), AddonStatus::Ready);
+                    model.change_addon();
+                    assert_eq!(
+                        model.addon.as_ref().unwrap().status(),
+                        AddonStatus::Installed
+                    );
+                    model.change_addon();
+                    assert_eq!(model.addon.as_ref().unwrap().status(), AddonStatus::Ready);
+                    assert_eq!(model.manual_multiplier(), 2);
+                    model.save_options(None, 1);
+                    model.setup_game();
                     model.choose_mode(LaunchMode::GodotLimit);
                     model.rate(30_000);
                     Stage::GameOption
@@ -285,9 +308,13 @@ impl Run {
             return;
         }
         let ready = match self.stage {
-            Stage::Idle | Stage::Guide | Stage::Setup | Stage::GameOption | Stage::Integrated => {
-                true
-            }
+            Stage::Idle
+            | Stage::Settings
+            | Stage::Guide
+            | Stage::Setup
+            | Stage::Advanced
+            | Stage::GameOption
+            | Stage::Integrated => true,
             Stage::DirectX => {
                 model.applied
                     && model.receiving

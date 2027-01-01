@@ -73,6 +73,15 @@ impl Schedule {
             self.fraction -= self.target;
         }
     }
+
+    /// The driver owns the phase while its limiter is active. Anchor the
+    /// fallback timer to the most recent release instead of accumulating a
+    /// difference between QPC ticks and the vendor's rounded interval.
+    pub(super) fn vendor_released(&mut self, actual: i64) {
+        self.due = actual;
+        self.fraction = 0;
+        self.released(actual);
+    }
 }
 
 pub(super) fn microseconds(elapsed: i64, hz: i64) -> u32 {
@@ -147,6 +156,17 @@ mod tests {
         s.released(500_090);
         s.released(501_216);
         assert_eq!(s.deadline(501_216, 1_000_000), 502_216);
+    }
+
+    #[test]
+    fn vendor_hand_off_never_accumulates_early_deadlines() {
+        let mut s = Schedule::new(1_000_000);
+        assert_eq!(s.deadline(0, 30_000), 0);
+        for i in 1..=10_000 {
+            s.vendor_released(i * 33_300);
+        }
+        let last = 10_000 * 33_300;
+        assert_eq!(s.deadline(last + 100, 30_000), last + 33_333);
     }
 
     #[test]

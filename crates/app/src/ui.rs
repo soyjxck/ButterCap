@@ -1,5 +1,8 @@
 use crate::{
-    chart, dialogs, platform,
+    chart, dialogs,
+    i18n::tr,
+    platform,
+    shell::{self, Action},
     state::{Controller, Panel},
     theme::*,
 };
@@ -13,6 +16,7 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::HWND;
 
 pub struct Desktop {
+    shell: shell::Shell,
     model: Controller,
     logo: TextureHandle,
     repeat: Option<(i32, f64, bool)>,
@@ -27,6 +31,7 @@ fn edit_id() -> Id {
 impl Desktop {
     pub fn new(model: Controller, logo: TextureHandle) -> Self {
         Self {
+            shell: shell::Shell::default(),
             model,
             logo,
             repeat: None,
@@ -46,6 +51,10 @@ impl Desktop {
             return;
         }
         if model.panel != Panel::Main || Popup::is_any_open(ctx) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Comma)) {
+            model.panel = Panel::Settings;
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::L)) {
@@ -87,7 +96,7 @@ impl Desktop {
         );
         words(&p, pos2(66., 28.5), "ButterCap", bold(20.), c.text);
         let bar = ui.interact(
-            rect(5., 5., w - 486., 50.),
+            rect(5., 5., w - 530., 50.),
             ui.id().with("drag"),
             Sense::click_and_drag(),
         );
@@ -95,6 +104,19 @@ impl Desktop {
             ui.ctx().send_viewport_cmd(Window::Maximized(!maximized));
         } else if bar.drag_started() {
             ui.ctx().send_viewport_cmd(Window::StartDrag);
+        }
+        if c.button(
+            ui,
+            rect(w - 524., 10., 40., 36.),
+            "Settings",
+            Some(Glyph::Settings),
+            Kind::Bare,
+            true,
+        )
+        .on_hover_text("Ctrl+,")
+        .clicked()
+        {
+            self.model.panel = Panel::Settings;
         }
         let next_theme = self.model.theme.menu(ui, rect(w - 478., 10., 102., 36.));
         let count = self.model.running_games.len();
@@ -384,6 +406,39 @@ impl Desktop {
                         }
                     });
             }
+        } else if let Some(app) = model.detected().cloned() {
+            // Keep this shortcut distinct from the title bar's Attach button.
+            // A process change between press and release must cancel the click.
+            let mut quick = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("detected", app.pid, &app.path))
+                    .max_rect(second),
+            );
+            if c.button(
+                &mut quick,
+                second.with_max_x(second.right() - 44.),
+                "Attach",
+                None,
+                Kind::Strong,
+                true,
+            )
+            .on_hover_text(format!("{}  ·  PID {}", app.path.display(), app.pid))
+            .clicked()
+            {
+                model.attach_process(&app);
+            }
+            if c.button(
+                &mut quick,
+                second.with_min_x(second.right() - 41.),
+                "Game setup",
+                Some(Glyph::Settings),
+                Kind::Secondary,
+                true,
+            )
+            .clicked()
+            {
+                model.setup_game();
+            }
         } else if c
             .button(
                 ui,
@@ -426,13 +481,27 @@ impl Desktop {
         let model = &mut self.model;
         let profile = model.profile();
         let (_, ceiling) = model.graph_limits();
-        let effective = profile.effective(ceiling);
+        let base = model.base_request();
+        let effective = if ceiling == 0 {
+            base
+        } else if base == 0 {
+            ceiling
+        } else {
+            base.min(ceiling)
+        };
         c.card(&p, rect(24., 154., w - 48., 143.));
         let title = words(&p, pos2(46., 187.), "Frame limit", bold(18.), c.text);
         let x = title.right() + 16.;
         line(&p, pos2(x, 180.), pos2(x, 196.), 1., c.edge);
         let msg = match (effective, profile.enabled) {
             _ if model.detached() => "Detached  ·  Editing saved limit".into(),
+            (_, true) if model.multiplier() > 1 => format!(
+                "{}×  ·  {} {}  ·  {:.2} ms",
+                model.multiplier(),
+                format_rate(effective),
+                tr("base FPS"),
+                period_ms(effective)
+            ),
             _ if model.steam_waiting() => "Steam  ·  No live connection".into(),
             _ if !model.mode().live() => "Applies at launch".into(),
             (0, _) => "No ButterCap limit".into(),
@@ -463,7 +532,7 @@ impl Desktop {
         p.text(
             pos2(w - 103., 188.),
             Align2::RIGHT_CENTER,
-            if profile.enabled { "On" } else { "Off" },
+            tr(if profile.enabled { "On" } else { "Off" }),
             bold(14.),
             if profile.enabled { c.text } else { c.secondary },
         );
@@ -641,7 +710,7 @@ impl Desktop {
             )
             .on_hover_text(format!(
                 "Limit to {value} FPS  ·  {:.2} ms",
-                period_ms(value * 1000)
+                period_ms(buttercap_ipc::base_rate(value * 1000, model.multiplier()))
             ))
             .clicked()
             {
@@ -671,7 +740,7 @@ impl Desktop {
         let right = p.text(
             pos2(w - 27., h - 24.),
             Align2::RIGHT_CENTER,
-            summary,
+            tr(&summary),
             body(12.5),
             c.secondary,
         );
@@ -704,7 +773,7 @@ impl Desktop {
                 if model.mode().uses_vulkan() {
                     "Waiting for the selected EXE to present a Vulkan frame."
                 } else if model.mode().uses_dxgi_injection() {
-                    "Waiting for the selected EXE to present through the runtime Direct3D 8–12/OpenGL hook."
+                    "Waiting for the selected EXE to present through the runtime DirectDraw, Direct3D 8–12 or OpenGL hook."
                 } else if model.mode().uses_dxgi_proxy() {
                     "Waiting for the selected EXE to present through the managed DXGI proxy."
                 } else {
@@ -739,6 +808,17 @@ impl Desktop {
             .memory(|mem| mem.has_focus(edit_id()) || mem.had_focus_last_frame(edit_id()))
             || Popup::is_any_open(ctx);
         let delay = self.model.tick(editing, minimized);
+        let settings = &self.model.settings;
+        let options = shell::Options {
+            hotkeys: settings.hotkeys,
+            tray: settings.tray,
+            topmost: settings.topmost,
+            gamepad: settings.gamepad,
+            pad_actions: self.model.panel == Panel::Main && !editing,
+        };
+        for action in self.shell.update(owner, ctx, options) {
+            self.apply_action(action);
+        }
         ctx.request_repaint_after(delay);
         if minimized {
             return;
@@ -802,6 +882,42 @@ impl Desktop {
         #[cfg(feature = "verification")]
         if let Some(verification) = &mut self.testing {
             verification.tick(ctx, &mut self.model, owner);
+        }
+    }
+
+    fn apply_action(&mut self, action: Action) {
+        let m = &mut self.model;
+        match action {
+            Action::ToggleLimit => {
+                let mut profile = m.profile();
+                profile.enabled = !profile.enabled;
+                m.set(profile);
+            }
+            Action::Step(delta) => m.rate(
+                m.profile()
+                    .milli_fps
+                    .saturating_add_signed(delta)
+                    .clamp(MIN, MAX),
+            ),
+            Action::TogglePin => {
+                m.settings.topmost = !m.settings.topmost;
+                m.persist_settings();
+            }
+            Action::NextTarget(offset) if m.panel == Panel::Main && !m.targets.is_empty() => {
+                let i = m
+                    .targets
+                    .iter()
+                    .position(|t| t.id() == m.active.id() && same_path(&t.path, &m.active.path))
+                    .unwrap_or_default();
+                m.select((i as i32 + offset).rem_euclid(m.targets.len() as i32) as usize);
+            }
+            Action::NextTarget(_) => {}
+            Action::Error(message) => {
+                if m.panel == Panel::Settings {
+                    m.settings_message = Some(message.clone());
+                }
+                m.inform(message);
+            }
         }
     }
 }

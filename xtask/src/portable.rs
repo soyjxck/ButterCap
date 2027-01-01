@@ -15,8 +15,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-pub fn run(root: &Path, cases: &[String]) -> Result<()> {
-    let output = root.join("artifacts");
+pub fn run(root: &Path, cases: &[String], output: &Path) -> Result<()> {
     let version = env!("CARGO_PKG_VERSION");
     let bundle = output.join(format!("ButterCap-{version}-win-x64.zip"));
     let dist = output.join("ButterCap");
@@ -47,6 +46,10 @@ pub fn run(root: &Path, cases: &[String]) -> Result<()> {
     }
     println!("Verified ZIP payload  {}", dir.display());
     fs::write(dir.join("ButterCap.updates"), "off\n")?;
+    fs::write(
+        dir.join("ButterCap.settings.json"),
+        br#"{"hotkeys":false,"tray":false,"follow":false}"#,
+    )?;
     smoke(&dir)?;
     sdk::run(&dir.join("ButterCapNative.dll"))?;
     for target in [X64, X86] {

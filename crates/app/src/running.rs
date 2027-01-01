@@ -1,6 +1,8 @@
 //! Steam reports titles, while Windows supplies the open application list.
 use crate::{state::Target, steam};
+use buttercap_controller::{Book, same_path};
 use std::{
+    collections::HashMap,
     ffi::OsString,
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
@@ -10,12 +12,17 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HWND, LPARAM},
+    Storage::Packaging::Appx::GetPackageFamilyName,
+    System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    },
     System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     },
     UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-        IsWindowVisible,
+        EnumChildWindows, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsWindowVisible,
     },
 };
 
@@ -24,19 +31,27 @@ pub struct Process {
     pub pid: u32,
     pub path: PathBuf,
     pub window: String,
+    pub package: Option<String>,
+    pub readable: bool,
+    pub redirected: bool,
+    pub game_layout: bool,
 }
 
 #[derive(Default)]
 struct Snapshot {
+    foreground: u32,
     steam: Vec<steam::Game>,
     processes: Vec<Process>,
 }
 
+type Redirects = std::sync::Arc<std::sync::Mutex<Vec<(PathBuf, PathBuf)>>>;
 pub struct SteamStatus {
     games: Vec<steam::Game>,
     processes: Vec<Process>,
     updates: Receiver<Snapshot>,
     refresh: SyncSender<()>,
+    redirects: Redirects,
+    pub foreground: u32,
     pub ready: bool,
 }
 
@@ -52,17 +67,39 @@ impl SteamStatus {
     pub fn new() -> Self {
         let (sender, updates) = mpsc::sync_channel(1);
         let (refresh, wake) = mpsc::sync_channel(1);
+        let redirects = Redirects::default();
+        let rules = redirects.clone();
         let _ = thread::Builder::new()
             .name("Running games".into())
             .spawn(move || {
                 let mut catalog = steam::Catalog::default();
-                while sender
-                    .send(Snapshot {
-                        steam: catalog.running(),
-                        processes: visible_processes(),
-                    })
-                    .is_ok()
-                {
+                let mut layouts = HashMap::new();
+                loop {
+                    let mappings = rules.lock().unwrap().clone();
+                    let mut foreground = 0;
+                    // SAFETY: Windows writes just the process ID into a valid local.
+                    unsafe {
+                        GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground);
+                    }
+                    let mut processes = visible_processes(&mappings, &mut foreground);
+                    // Keep the file probes off the UI thread and only perform
+                    // them once while the corresponding window is open.
+                    layouts.retain(|path, _| processes.iter().any(|p| p.path == *path));
+                    for app in processes.iter_mut().filter(|p| p.readable) {
+                        app.game_layout = *layouts
+                            .entry(app.path.clone())
+                            .or_insert_with(|| game_layout(&app.path));
+                    }
+                    if sender
+                        .send(Snapshot {
+                            steam: catalog.running(),
+                            processes,
+                            foreground,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                     if let Err(mpsc::RecvTimeoutError::Disconnected) =
                         wake.recv_timeout(Duration::from_secs(2))
                     {
@@ -76,6 +113,8 @@ impl SteamStatus {
             updates,
             refresh,
             ready: false,
+            redirects,
+            foreground: 0,
         }
     }
 
@@ -84,6 +123,7 @@ impl SteamStatus {
             Ok(snapshot) => {
                 self.games = snapshot.steam;
                 self.processes = snapshot.processes;
+                self.foreground = snapshot.foreground;
                 self.ready = true;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -95,6 +135,21 @@ impl SteamStatus {
         }
     }
 
+    pub fn set_redirects(&self, book: &Book) {
+        *self.redirects.lock().unwrap() = book
+            .redirects()
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .collect();
+        self.refresh();
+    }
+    pub fn foreground_process(&self) -> Option<&Process> {
+        self.processes.iter().find(|p| p.pid == self.foreground)
+    }
+    pub fn recognised_games(&self) -> impl Iterator<Item = &Process> {
+        self.processes
+            .iter()
+            .filter(|p| p.readable && (p.game_layout || self.title_for(&p.path).is_some()))
+    }
     pub fn refresh(&self) {
         let _ = self.refresh.try_send(());
     }
@@ -147,8 +202,45 @@ impl SteamStatus {
     }
 }
 
+// Recognise common game installations even when a store client isn't running.
+// A match is only a dashboard suggestion. Never start a process or apply an
+// existing profile by folder, and leave ambiguous titles in the manual list.
+fn game_layout(image: &Path) -> bool {
+    let (Some(dir), Some(stem)) = (image.parent(), image.file_stem()) else {
+        return false;
+    };
+    let name = stem.to_string_lossy().to_ascii_lowercase();
+    if ["launcher", "crashreport", "crashhandler", "unins", "setup"]
+        .iter()
+        .any(|s| name.contains(s))
+    {
+        return false;
+    }
+    if (name.ends_with("-win64-shipping") || name.ends_with("-win32-shipping"))
+        && dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|s| s.eq_ignore_ascii_case("Binaries"))
+    {
+        return true;
+    }
+    let mut data = stem.to_os_string();
+    data.push("_Data");
+    (dir.join(data).is_dir() && dir.join("UnityPlayer.dll").is_file())
+        || dir.join(".egstore").is_dir()
+        || [
+            "MicrosoftGame.config",
+            "steam_api64.dll",
+            "steam_api.dll",
+            "Galaxy64.dll",
+            "Galaxy.dll",
+        ]
+        .iter()
+        .any(|name| dir.join(name).is_file())
+}
+
 unsafe extern "system" fn collect_window(window: HWND, state: LPARAM) -> i32 {
-    let state = unsafe { &mut *(state as *mut Vec<(u32, String)>) };
+    let state = unsafe { &mut *(state as *mut Vec<(u32, String, HWND)>) };
     if unsafe { IsWindowVisible(window) } == 0 {
         return 1;
     }
@@ -163,35 +255,242 @@ unsafe extern "system" fn collect_window(window: HWND, state: LPARAM) -> i32 {
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(window, &mut pid) };
-    if pid != 0 && !state.iter().any(|(seen, _)| *seen == pid) {
-        state.push((pid, String::from_utf16_lossy(&title[..actual as usize])));
+    if pid != 0 {
+        state.push((
+            pid,
+            String::from_utf16_lossy(&title[..actual as usize]),
+            window,
+        ));
     }
     1
 }
 
-fn visible_processes() -> Vec<Process> {
-    let mut windows = Vec::<(u32, String)>::new();
-    // SAFETY: The callback writes only to this Vec for the duration of the call.
-    unsafe { EnumWindows(Some(collect_window), (&raw mut windows) as LPARAM) };
-    windows
-        .into_iter()
-        .filter_map(|(pid, window)| {
-            let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-            if process.is_null() {
-                return None;
-            }
-            let mut image = vec![0u16; 32_768];
-            let mut length = image.len() as u32;
-            let read =
-                unsafe { QueryFullProcessImageNameW(process, 0, image.as_mut_ptr(), &mut length) };
-            unsafe { CloseHandle(process) };
-            if read == 0 {
-                return None;
-            }
-            let path = PathBuf::from(OsString::from_wide(&image[..length as usize]));
-            buttercap_controller::GameImage::inspect(&path)
-                .ok()
-                .map(|_| Process { pid, path, window })
+fn describe(pid: u32, window: String) -> Option<Process> {
+    // SAFETY: Only limited query rights are requested. Lengths are in UTF-16 units.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut image = vec![0u16; 32768];
+        let mut n = image.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut n);
+        let mut family = [0u16; 256];
+        let mut len = family.len() as u32;
+        let has_package = GetPackageFamilyName(handle, &mut len, family.as_mut_ptr()) == 0;
+        CloseHandle(handle);
+        if ok == 0 {
+            return None;
+        }
+        let package = has_package
+            .then(|| String::from_utf16_lossy(&family[..len.saturating_sub(1) as usize]));
+        let path = PathBuf::from(OsString::from_wide(&image[..n as usize]));
+        let readable = buttercap_controller::GameImage::inspect(&path).is_ok();
+        (readable || package.is_some()).then_some(Process {
+            pid,
+            path,
+            window,
+            package,
+            readable,
+            redirected: false,
+            game_layout: false,
         })
-        .collect()
+    }
+}
+
+unsafe extern "system" fn collect_child(hwnd: HWND, data: LPARAM) -> i32 {
+    // SAFETY: EnumChildWindows borrows this vector for the synchronous call.
+    let pids = unsafe { &mut *(data as *mut Vec<u32>) };
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    if pid != 0 && !pids.contains(&pid) {
+        pids.push(pid);
+    }
+    1
+}
+
+fn visible_processes(mappings: &[(PathBuf, PathBuf)], foreground: &mut u32) -> Vec<Process> {
+    let mut windows = Vec::<(u32, String, HWND)>::new();
+    // SAFETY: The callback writes only to this Vec for the duration of the call.
+    unsafe {
+        EnumWindows(Some(collect_window), (&raw mut windows) as LPARAM);
+    }
+    let mut processes = Vec::new();
+    // ApplicationFrameHost can own several unrelated app windows. Resolve
+    // the content of each one, with its focused window first.
+    let focused_window = unsafe { GetForegroundWindow() };
+    windows.sort_by_key(|(_, _, hwnd)| *hwnd != focused_window);
+    for (pid, title, hwnd) in windows {
+        if processes.iter().any(|p: &Process| p.pid == pid) {
+            continue;
+        }
+        let Some(mut app) = describe(pid, title) else {
+            continue;
+        };
+        if app
+            .path
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
+        {
+            // A packaged app can own the content child of a Windows host.
+            // Never offer the shared host itself as the game's executable.
+            let mut pids = Vec::<u32>::new();
+            unsafe {
+                EnumChildWindows(hwnd, Some(collect_child), (&raw mut pids) as LPARAM);
+            }
+            let mut apps = pids
+                .into_iter()
+                .filter(|p| *p != pid)
+                .filter_map(|p| describe(p, app.window.clone()))
+                .filter(|p| p.package.is_some());
+            let Some(child) = apps.next() else { continue };
+            if apps.next().is_some() {
+                continue;
+            }
+            if *foreground == pid && focused_window == hwnd {
+                *foreground = child.pid;
+            }
+            app = child;
+        }
+        if !processes.iter().any(|p: &Process| p.pid == app.pid) {
+            processes.push(app);
+        }
+    }
+    if !mappings.is_empty() {
+        let paths: Vec<_> = mappings
+            .iter()
+            .filter(|(launcher, _)| processes.iter().any(|p| same_path(&p.path, launcher)))
+            .map(|(_, path)| path.as_path())
+            .collect();
+        if !paths.is_empty() {
+            collect_renderers(&mut processes, &paths);
+        }
+        redirect(&mut processes, mappings, foreground);
+    }
+    processes
+}
+
+// Only a user-selected exact executable can be listed without a window.
+// No profile, title, basename or parent PID alone authorises an attachment.
+fn collect_renderers(apps: &mut Vec<Process>, paths: &[&Path]) {
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snapshot, &mut entry);
+        while more != 0 {
+            let pid = entry.th32ProcessID;
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = OsString::from_wide(&entry.szExeFile[..end]);
+            if paths
+                .iter()
+                .any(|p| p.file_name().is_some_and(|s| s.eq_ignore_ascii_case(&name)))
+                && !apps.iter().any(|p| p.pid == pid)
+                && let Some(app) = describe(pid, String::new())
+                && paths.iter().any(|p| same_path(&app.path, p))
+            {
+                apps.push(app);
+            }
+            more = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+}
+
+fn redirect(apps: &mut Vec<Process>, mappings: &[(PathBuf, PathBuf)], foreground: &mut u32) {
+    let mut replaced = Vec::new();
+    for index in 0..apps.len() {
+        let launcher = &apps[index];
+        let mut matches = apps.iter().enumerate().filter(|(_, app)| {
+            mappings
+                .iter()
+                .any(|(a, b)| same_path(a, &launcher.path) && same_path(b, &app.path))
+        });
+        let Some((i, game)) = matches.next() else {
+            continue;
+        };
+        if matches.next().is_some() {
+            continue;
+        }
+        if *foreground == launcher.pid {
+            *foreground = game.pid;
+        }
+        replaced.push(launcher.pid);
+        let title = launcher.window.clone();
+        if apps[i].window.is_empty() {
+            apps[i].window = title;
+        }
+        apps[i].redirected = true;
+    }
+    apps.retain(|p| !replaced.contains(&p.pid));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn installed_game_layouts_suggest_renderers_and_skip_helpers() {
+        let fixture =
+            tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
+        let dir = fixture.path();
+        let game = dir.join("Racer.exe");
+        assert!(!game_layout(&game));
+        std::fs::write(dir.join("UnityPlayer.dll"), []).unwrap();
+        assert!(!game_layout(&game));
+        std::fs::create_dir(dir.join("Racer_Data")).unwrap();
+        assert!(game_layout(&game));
+        assert!(!game_layout(&dir.join("Editor.exe")));
+        assert!(game_layout(
+            &dir.join(r"Binaries\Win64\Race-Win64-Shipping.exe")
+        ));
+        for marker in ["MicrosoftGame.config", "steam_api64.dll", "Galaxy.dll"] {
+            let store = dir.join(marker).with_extension("test");
+            std::fs::create_dir(&store).unwrap();
+            std::fs::write(store.join(marker), []).unwrap();
+            assert!(game_layout(&store.join("Racer.exe")));
+            assert!(!game_layout(&store.join("RacerLauncher.exe")));
+        }
+    }
+    #[test]
+    fn launcher_requires_one_exact_match_and_points_at_the_renderer() {
+        let app = |pid, path: &str| Process {
+            pid,
+            path: path.into(),
+            window: String::new(),
+            package: None,
+            readable: true,
+            redirected: false,
+            game_layout: false,
+        };
+        let mut apps = vec![app(1, r"F:\Start.exe"), app(2, r"F:\Elsewhere\game.exe")];
+        apps[0].window = "Launcher".into();
+        let pairs = vec![(
+            PathBuf::from(r"F:\Start.exe"),
+            PathBuf::from(r"F:\Game.exe"),
+        )];
+        let mut pid = 1;
+        redirect(&mut apps, &pairs, &mut pid);
+        assert_eq!(pid, 1);
+        apps.push(app(3, r"F:\GAME.exe"));
+        apps.push(app(4, r"F:\Game.exe"));
+        redirect(&mut apps, &pairs, &mut pid);
+        assert_eq!(pid, 1);
+        apps.pop();
+        redirect(&mut apps, &pairs, &mut pid);
+        assert_eq!(pid, 3);
+        assert!(apps.iter().all(|p| p.pid != 1));
+        assert!(apps[1].redirected);
+        assert_eq!(apps[1].window, "Launcher");
+    }
 }

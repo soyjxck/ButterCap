@@ -15,7 +15,7 @@ use std::{env, path::Path, process::Command};
 
 const X64: &str = "x86_64-pc-windows-msvc";
 const X86: &str = "i686-pc-windows-msvc";
-const USAGE: &str = "cargo xtask [build | test | desktop | package | verify-package | graphics [Direct3D11-64 OpenGL-32 Vulkan-64 ...] | runtime-demo | runtime-game <D3D9|OpenGL> <absolute-exe> [--cwd <absolute-dir>] [--args ...] | runtime-attach <absolute-exe> <pid> | engine [vulkan opengl d3d12 opengl-live d3d12-live] | engine-package | legacy [Direct3D11-64 ...]]";
+const USAGE: &str = "cargo xtask [build | test | desktop | package | verify-build | verify-package | graphics [Direct3D11-64 OpenGL-32 Vulkan-64 ...] | runtime-demo | runtime-game <D3D9|OpenGL> <absolute-exe> [--cwd <absolute-dir>] [--args ...] | runtime-attach <absolute-exe> <pid> | engine [vulkan opengl d3d12 opengl-live d3d12-live] | engine-package | legacy [Direct3D11-64 ...]]";
 
 fn cargo(root: &Path, action: &str, target: &str, extra: &[&str]) -> Result<()> {
     let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
@@ -78,6 +78,8 @@ fn build(root: &Path) -> Result<()> {
             "-p",
             "buttercap-app",
             "-p",
+            "buttercap-addon",
+            "-p",
             "buttercap-orbit",
             "-p",
             "buttercap-native",
@@ -98,6 +100,8 @@ fn build(root: &Path) -> Result<()> {
         &[
             "-p",
             "buttercap-injector",
+            "-p",
+            "buttercap-addon",
             "-p",
             "buttercap-vulkan",
             "-p",
@@ -120,6 +124,7 @@ fn main() -> Result<()> {
         "graphics"
             | "graphics-only"
             | "legacy"
+            | "verify-build"
             | "verify-package"
             | "engine"
             | "runtime-demo"
@@ -169,13 +174,26 @@ fn main() -> Result<()> {
                     .join("release/ButterCapNative.dll"),
             )?;
         }
-        "verify-package" => portable::run(root, &cases)?,
+        "verify-package" => portable::run(root, &cases, &root.join("artifacts"))?,
+        "verify-build" => {
+            build(root)?;
+            let ticket = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
+            let dir = root
+                .join("artifacts/verification")
+                .join(format!("build-{ticket}"));
+            std::fs::create_dir_all(dir.parent().unwrap())?;
+            std::fs::create_dir(&dir)?;
+            package::archives(root, &dir)?;
+            portable::run(root, &cases, &dir)?;
+        }
         "runtime-game" => runtime_game::run(root, &cases)?,
         "runtime-demo" => runtime_demo::run(root)?,
         "runtime-attach" => runtime_attach::run(root, &cases)?,
         "package" => {
             build(root)?;
-            package::archives(root)?;
+            package::archives(root, &root.join("artifacts"))?;
         }
         "graphics" | "graphics-only" | "legacy" => {
             if mode != "graphics-only" {

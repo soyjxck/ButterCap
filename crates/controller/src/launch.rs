@@ -140,6 +140,7 @@ impl GameImage {
     }
 
     pub fn install_dxgi_proxy(&self, folder: &Path) -> io::Result<()> {
+        crate::check_game(self.image())?;
         proxy::install(self, folder)
     }
 
@@ -188,13 +189,22 @@ impl GameImage {
             ));
         }
         let game = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        if mode.uses_vulkan() || mode.uses_dxgi_proxy() || mode.uses_dxgi_injection() {
+            crate::check_game(self.image())?;
+        }
         if game
             .join(format!("ButterCap.addon{}", self.bits))
             .try_exists()?
         {
-            return Err(io::Error::other(
-                "An older ButterCap add-on is present. Use only one limiter at a time.",
-            ));
+            if mode != LaunchMode::Integrated
+                || crate::GameAddon::inspect(self.image(), &folder.join("addons"))?.status()
+                    != crate::AddonStatus::Installed
+            {
+                return Err(io::Error::other(
+                    "A ButterCap add-on is present. Use DX / OpenGL with the matching add-on, or remove it first.",
+                ));
+            }
+            crate::check_game(self.image())?;
         }
         if mode.uses_dxgi_proxy() && !proxy::is_installed(self, folder)? {
             return Err(io::Error::other(

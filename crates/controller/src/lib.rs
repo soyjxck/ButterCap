@@ -4,6 +4,7 @@ mod inject;
 mod launch;
 mod package;
 mod profiles;
+mod protection;
 mod proxy;
 mod rate;
 
@@ -14,6 +15,7 @@ pub use launch::{
 };
 pub use package::WINDOWS_FILES;
 pub use profiles::{Book, Profile, same_path};
+pub use protection::check_game;
 pub use proxy::DxgiProxyState;
 pub use rate::{MAX, MIN, format_rate, parse_rate, period_ms};
 

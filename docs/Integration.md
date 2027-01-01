@@ -1,5 +1,7 @@
 # Integrating ButterCap
 
+For pre-input pacing with Reflex, XeLL or Anti-Lag 2, or to report a frame generation ratio, see [Input timing and generated frames](Latency.md). Use one pacing point per real frame.
+
 Use this guide for an application whose render loop you control. For existing compatible games see **Add a game** in the user guide. Use one limiter per render loop. Enabling both the SDK and the Vulkan layer can cause double pacing.
 
 ## Native presentation DLLs for x86 and x64

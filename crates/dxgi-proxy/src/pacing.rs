@@ -16,6 +16,8 @@ pub(super) enum Frame {
     D3d9(u32),
     D3d8Present,
     D3d8EndScene,
+    DirectDraw,
+    PassThrough,
     OpenGl,
 }
 
@@ -29,7 +31,8 @@ impl Frame {
             Self::D3d9(flags) if flags & D3DPRESENT_DONOTWAIT == 0 => {
                 Some(FrameSource::D3d9Injection)
             }
-            Self::Dxgi(_) | Self::D3d9(_) => None,
+            Self::Dxgi(_) | Self::D3d9(_) | Self::PassThrough => None,
+            Self::DirectDraw => Some(FrameSource::DirectDrawInjection),
             Self::D3d8Present | Self::D3d8EndScene => Some(FrameSource::D3d8Injection),
             Self::OpenGl => Some(FrameSource::OpenGlInjection),
         }

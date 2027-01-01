@@ -21,6 +21,7 @@ use std::{
 };
 use windows_sys::Win32::Foundation::HWND;
 
+mod options;
 mod targets;
 pub use targets::Target;
 
@@ -31,6 +32,7 @@ fn session_mode(source: FrameSource) -> LaunchMode {
         FrameSource::DxgiInjection
         | FrameSource::D3d8Injection
         | FrameSource::D3d9Injection
+        | FrameSource::DirectDrawInjection
         | FrameSource::OpenGlInjection => LaunchMode::DxgiInjection,
         _ => LaunchMode::Integrated,
     }
@@ -50,6 +52,8 @@ fn ensure_attach_profile(book: &mut Book, path: &Path, mode: LaunchMode) -> io::
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum Panel {
     Main,
+    Settings,
+    Options,
     Guide,
     Running,
     Setup,
@@ -74,6 +78,7 @@ struct AttachJob {
 
 struct FrozenCapture {
     request: u32,
+    multiplier: u32,
     ceiling: u32,
     source: FrameSource,
     pid: u32,
@@ -82,6 +87,11 @@ struct FrozenCapture {
 pub struct Controller {
     pub folder: PathBuf,
     pub theme: Theme,
+    pub settings: crate::settings::Settings,
+    pub settings_read_only: bool,
+    pub settings_message: Option<String>,
+    pub startup: bool,
+    last_foreground: u32,
     pub updates: crate::updates::Updates,
     pub targets: Vec<Target>,
     pub steam: SteamStatus,
@@ -95,6 +105,8 @@ pub struct Controller {
     pub focus_edit: bool,
     pub panel: Panel,
     pub setup: Option<GameImage>,
+    pub addon: Option<buttercap_controller::GameAddon>,
+    pub reported_multiplier: u32,
     launches: Vec<Launch>,
     attach_jobs: Vec<AttachJob>,
     pending_pid: Option<u32>,
@@ -118,8 +130,14 @@ impl Controller {
         )))?;
         host.set_limit(book.demo(), book.get(book.demo()).request());
         for (path, profile) in book.entries() {
-            host.set_limit(path, profile.request());
+            host.set_limit_with_multiplier(path, profile.request(), book.multiplier(path));
         }
+        let settings = crate::settings::Settings::read(&folder);
+        let settings_read_only = settings.is_err();
+        let settings = settings.unwrap_or_default();
+        crate::i18n::set(&settings.language);
+        let steam = SteamStatus::new();
+        steam.set_redirects(&book);
         let path = book.selected_game().unwrap_or(book.demo());
         let active = Target {
             path: path.to_owned(),
@@ -132,6 +150,11 @@ impl Controller {
             .then(|| "Unreadable profiles.json kept intact. Changes last for this session.".into());
         let mut result = Self {
             theme: Theme::load(&folder),
+            settings,
+            settings_read_only,
+            settings_message: None,
+            startup: crate::shell::startup_enabled(),
+            last_foreground: 0,
             updates: crate::updates::Updates::new(&folder),
             folder,
             active,
@@ -140,7 +163,7 @@ impl Controller {
             host,
             save_error,
             targets: Vec::new(),
-            steam: SteamStatus::new(),
+            steam,
             running_games: Vec::new(),
             frames: Arc::default(),
             frozen: None,
@@ -149,6 +172,8 @@ impl Controller {
             focus_edit: false,
             panel: Panel::Main,
             setup: None,
+            addon: None,
+            reported_multiplier: 0,
             launches: vec![],
             attach_jobs: vec![],
             pending_pid: None,
@@ -179,7 +204,8 @@ impl Controller {
                 .session
                 .as_ref()
                 .map(|s| s.source)
-                .or_else(|| self.frozen.as_ref().map(|capture| capture.source));
+                .or_else(|| self.frozen.as_ref().map(|capture| capture.source))
+                .or_else(|| self.detected().map(|_| FrameSource::DxgiInjection));
             let mode = source
                 .filter(|_| !self.active.demo && !self.has_profile(path))
                 .map(session_mode);
@@ -190,7 +216,11 @@ impl Controller {
                 return;
             }
             let request = next.request();
-            self.host.set_limit(&self.active.path, request);
+            self.host.set_limit_with_multiplier(
+                &self.active.path,
+                request,
+                self.manual_multiplier(),
+            );
             self.dirty = Some(Instant::now() + Duration::from_millis(400));
             self.clear();
         }
@@ -318,8 +348,11 @@ impl Controller {
                     }
                 }
             }
-            self.host
-                .set_limit(&target.path, self.book.get(&target.path).request());
+            self.host.set_limit_with_multiplier(
+                &target.path,
+                self.book.get(&target.path).request(),
+                self.book.multiplier(&target.path),
+            );
             session.set_attached(true);
             self.select(index);
             self.close_panel();
@@ -363,13 +396,22 @@ impl Controller {
                 return;
             }
         };
+        if let Err(e) = buttercap_controller::check_game(image.image()) {
+            self.close_panel();
+            self.inform(format!("Cannot attach. {e}"));
+            return;
+        }
         if ensure_attach_profile(&mut self.book, image.image(), LaunchMode::DxgiInjection).is_err()
         {
             self.inform("Couldn’t save this game profile.");
             return;
         }
         let profile = self.book.get(image.image());
-        self.host.set_limit(image.image(), profile.request());
+        self.host.set_limit_with_multiplier(
+            image.image(),
+            profile.request(),
+            self.book.multiplier(image.image()),
+        );
         self.dirty = Some(Instant::now() + Duration::from_millis(400));
         let (sender, result) = mpsc::sync_channel(1);
         let folder = self.folder.clone();
@@ -463,9 +505,11 @@ impl Controller {
             self.applied = current.applied;
             self.receiving = current.receiving;
             if !self.frozen() {
+                self.reported_multiplier = current.frame_multiplier;
                 self.frames = current.frames;
             }
         } else {
+            self.reported_multiplier = 0;
             self.applied = false;
             self.receiving = false;
         }
@@ -484,7 +528,7 @@ impl Controller {
     pub fn graph_limits(&self) -> (u32, u32) {
         match &self.frozen {
             Some(capture) => (capture.request, capture.ceiling),
-            None => (self.profile().request(), self.active.ceiling()),
+            None => (self.base_request(), self.active.ceiling()),
         }
     }
     pub fn freeze(&mut self) {
@@ -496,7 +540,8 @@ impl Controller {
             && let Some(session) = &self.active.session
         {
             self.frozen = Some(FrozenCapture {
-                request: self.profile().request(),
+                request: self.base_request(),
+                multiplier: self.multiplier(),
                 ceiling: session.ceiling,
                 source: session.source,
                 pid: session.pid,
@@ -527,7 +572,7 @@ impl Controller {
                     _ => {}
                 }
             }
-            if !editing && self.panel != Panel::Setup {
+            if !editing && !matches!(self.panel, Panel::Setup | Panel::Options) {
                 self.steam.update();
                 self.refresh_targets();
             }
@@ -657,6 +702,19 @@ impl Controller {
         }
     }
     pub fn setup_game(&mut self) {
+        if !self.active.demo && !self.has_profile(&self.active.path) {
+            let mode = self
+                .active
+                .session
+                .as_ref()
+                .map(|s| session_mode(s.source))
+                .unwrap_or(LaunchMode::DxgiInjection);
+            if ensure_attach_profile(&mut self.book, &self.active.path, mode).is_err() {
+                self.inform("Could not save this game profile.");
+                return;
+            }
+            self.dirty = Some(Instant::now() + Duration::from_millis(400));
+        }
         self.panel = Panel::Setup;
         self.setup = GameImage::inspect(&self.active.path).ok();
         self.setup_error = match &self.setup {
@@ -786,7 +844,7 @@ impl Controller {
             return None;
         }
         let mode = self.mode();
-        let request = self.profile().request();
+        let request = self.base_request();
         if !mode.live() && request == 0 {
             return None;
         }
@@ -846,7 +904,7 @@ impl Controller {
                     note = Some(if game.mode == LaunchMode::Integrated {
                         "No frames received. This mode requires a ButterCap integration."
                     } else if game.mode == LaunchMode::DxgiInjection {
-                        "No runtime-hook frames received. Check whether the game uses Direct3D 8–12 or desktop OpenGL and whether the hook was blocked."
+                        "No runtime-hook frames received. Check whether the game uses DirectDraw, Direct3D 8–12 or desktop OpenGL and whether the hook was blocked."
                     } else if game.mode == LaunchMode::DxgiProxy {
                         "No DXGI frames received. Confirm the game uses Direct3D 10, 11 or 12 and the proxy is beside the rendering EXE."
                     } else {
@@ -873,6 +931,7 @@ impl Controller {
         }
         self.host.set_limit(&self.active.path, 0);
         self.book.forget(&self.active.path);
+        self.steam.set_redirects(&self.book);
         self.save();
         self.close_panel();
         if let Some(index) = self.targets.iter().position(|t| t.demo) {
@@ -881,6 +940,7 @@ impl Controller {
         self.inform("Profile removed. The game and its files are unchanged.");
     }
     pub fn close_panel(&mut self) {
+        self.addon = None;
         self.panel = Panel::Main;
         self.setup = None;
         self.setup_error = None;

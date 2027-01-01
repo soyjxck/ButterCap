@@ -34,16 +34,20 @@ impl GameAddon {
         let config = folder.join("ReShade.ini");
         let status = if !source.is_file() {
             AddonStatus::MissingPackage
+        } else if destination.try_exists()? {
+            // Removing the exact installed file must remain possible after
+            // ReShade is uninstalled or its configured folder changes.
+            if identical_files(&source, &destination)? {
+                AddonStatus::Installed
+            } else {
+                AddonStatus::Conflict
+            }
         } else if !config.is_file() {
             AddonStatus::NeedsReShade
         } else if custom_folder(&config)? {
             AddonStatus::CustomFolder
-        } else if !destination.try_exists()? {
-            AddonStatus::Ready
-        } else if identical_files(&source, &destination)? {
-            AddonStatus::Installed
         } else {
-            AddonStatus::Conflict
+            AddonStatus::Ready
         };
         Ok(Self {
             image: image.to_owned(),
@@ -76,6 +80,8 @@ impl GameAddon {
     /// A separate explicit install action is required for each game, even if its
     /// profile already exists. Never follow a folder named in a game INI file.
     pub fn install(&self) -> io::Result<()> {
+        crate::check_game(&self.image)?;
+        self.require_closed()?;
         let current = Self::inspect(
             &self.image,
             self.source.parent().ok_or(io::ErrorKind::InvalidInput)?,
@@ -97,6 +103,28 @@ impl GameAddon {
             drop(target);
             let _ = std::fs::remove_file(&self.destination);
             return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Only remove a regular file that still matches this exact build.
+    pub fn remove(&self) -> io::Result<()> {
+        self.require_closed()?;
+        if self.status != AddonStatus::Installed
+            || !identical_files(&self.source, &self.destination)?
+        {
+            return Err(io::Error::other(
+                "This add-on has changed. It was left in place.",
+            ));
+        }
+        std::fs::remove_file(&self.destination)
+    }
+
+    fn require_closed(&self) -> io::Result<()> {
+        if crate::proxy::process_running(&crate::GameImage::inspect(&self.image)?)? {
+            return Err(io::Error::other(
+                "Close the game before changing its ReShade add-on.",
+            ));
         }
         Ok(())
     }
@@ -172,7 +200,15 @@ mod tests {
         inspect().install().unwrap();
         assert_eq!(inspect().status(), AddonStatus::Installed);
         assert!(ready.install().is_err());
+        fs::remove_file(&ini).unwrap();
+        inspect().remove().unwrap();
+        assert_eq!(inspect().status(), AddonStatus::NeedsReShade);
+        fs::write(&ini, "[ADDON]\nAddonPath=.\\").unwrap();
+        assert_eq!(inspect().status(), AddonStatus::Ready);
+        inspect().install().unwrap();
+        let installed = inspect();
         fs::write(ready.destination(), b"existing mod").unwrap();
+        assert!(installed.remove().is_err());
         assert_eq!(inspect().status(), AddonStatus::Conflict);
         assert!(ready.install().is_err());
         assert_eq!(fs::read(ready.destination()).unwrap(), b"existing mod");

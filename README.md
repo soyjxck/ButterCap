@@ -35,6 +35,12 @@ It runs without RTSS, ReShade or .NET and leaves your graphics driver settings a
 
 **Off** releases ButterCap’s limit. Orbit still has its own 144 FPS ceiling. Games can also have a lower limit of their own.
 
+## Control a game from the desktop
+
+Open **Settings** with **Ctrl+,** for global hotkeys, tray controls, window pinning, startup, XInput and language choices. **Alt+Shift+L** toggles the selected profile and **Alt+Shift+Up/Down** adjusts the rate. **Alt+Shift+B** shows or hides ButterCap.
+
+Use [Advanced game options](docs/Usage.md#advanced-game-options) for launcher handoff, frame-generation multipliers and optional ReShade integration. Engines with a native integration can also use the [pre-input latency SDK](docs/Latency.md).
+
 ## Use a game
 
 Choose **Add game** and select the executable that draws the frames. For an open game, **Attach** opens the [running games list](docs/Usage.md#running-games). Look for **Live** and a measured frame rate before relying on a cap. A saved profile alone doesn’t control a game.
@@ -44,8 +50,9 @@ Use only offline games that allow your chosen method and have no anti-cheat. Com
 | Game or project | ButterCap mode | What to expect |
 | --- | --- | --- |
 | Vulkan | [Live Vulkan](docs/Usage.md#live-vulkan) | Live control when launched through ButterCap |
-| Direct3D 8–12 or desktop OpenGL (WGL) | Runtime hook | Live control in compatible 32-bit and 64-bit games |
+| [DirectDraw](docs/DirectDraw.md), Direct3D 8–12 or desktop OpenGL (WGL) | Runtime hook | Live control in compatible 32-bit and 64-bit games |
 | Direct3D 10–12 | DXGI proxy | Live control after installation and a game restart |
+| ReShade with full add-on support | [Optional add-on](docs/Usage.md#advanced-game-options) | Live control through ReShade in supported games |
 | Godot 4.2+ or Unreal Engine | [Game option](docs/Usage.md#game-option) | Startup cap only, if the game accepts it. No live graph |
 | Your own renderer or plug-in | [Native integration](docs/Integration.md) or [Godot extension](docs/Godot.md) | Live control through the SDK or an integrated frame callback |
 
@@ -81,6 +88,7 @@ Run these from the repository root. Close ButterCap before running the checks. G
 | `cargo xtask runtime-demo` | Build the [standalone graphics demos](docs/RuntimeDemo.md) |
 | `cargo xtask package` | Write Windows, Godot and source ZIPs to `artifacts` |
 | `cargo xtask verify-package` | Check the portable package |
+| `cargo xtask verify-build` | Build and verify a separate copy under `artifacts/verification` |
 
 [Architecture and timing](docs/Design.md) · [Verification guide](docs/Verification.md) · [Release workflow](.github/workflows/release.yml)
 

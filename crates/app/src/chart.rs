@@ -44,6 +44,8 @@ fn status(model: &Controller) -> (&'static str, Color) {
         ("Frozen", c.secondary)
     } else if model.detached() {
         ("Detached", c.secondary)
+    } else if model.detected().is_some() {
+        ("Detected", c.secondary)
     } else if model.steam_waiting() {
         ("Steam detected", c.secondary)
     } else if !model.mode().live() {
@@ -77,7 +79,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     let h = t + 30.;
     let title = words(&p, pos2(l, h), "Frame times", bold(18.), c.text);
     let (label, color) = status(model);
-    let status = p.layout_no_wrap(label.into(), bold(12.5), color);
+    let status = p.layout_no_wrap(crate::i18n::tr(label).into(), bold(12.5), color);
     let chip = rect(title.right() + 13., h - 12., status.size().x + 32., 24.);
     p.rect_filled(chip, 12, c.surface.lerp_to_gamma(color, 0.10));
     p.circle_filled(chip.left_center() + vec2(12., 0.), 3.3, color);
@@ -285,7 +287,9 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     if f.samples.is_empty() {
         draw_target();
         let label;
-        let hint = if model.detached() {
+        let hint = if model.detected().is_some() {
+            "Game detected. Choose Attach to connect to this process."
+        } else if model.detached() {
             "Choose Attach to resume live control."
         } else if model.steam_waiting() {
             "Steam is running the game. Live control needs a ButterCap connection."
@@ -363,8 +367,17 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     let end = curve[0];
     let mut fill = Mesh::default();
     fill.reserve_vertices(curve.len() * 2);
-    let top_fill = c.accent.gamma_multiply(0.32);
-    let bottom_fill = c.accent.gamma_multiply(0.04);
+    let stroke = if model.frozen() || !model.receiving {
+        c.secondary
+    } else if f.dropped > 0 || (budget > 0. && f.mean_ms > budget * 1.05) {
+        c.warning
+    } else if request > 0 {
+        c.positive
+    } else {
+        c.trace
+    };
+    let top_fill = stroke.gamma_multiply(0.22);
+    let bottom_fill = stroke.gamma_multiply(0.04);
     for (i, pt) in curve.iter().enumerate() {
         let k = (i * 2) as u32;
         fill.colored_vertex(*pt, top_fill);
@@ -389,8 +402,8 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         };
         Some((curve[i], f.samples[f.samples.len() - 1 - i]))
     });
-    trace.add(Shape::line(curve, Stroke::new(1.8_f32, c.trace)));
-    p.circle(end, 3.8, c.surface, Stroke::new(2_f32, c.trace));
+    trace.add(Shape::line(curve, Stroke::new(1.8_f32, stroke)));
+    p.circle(end, 3.8, c.surface, Stroke::new(2_f32, stroke));
     if let Some((point, sample)) = cursor {
         line(
             &p,
@@ -399,7 +412,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
             1.3,
             c.secondary,
         );
-        p.circle(point, 4., c.surface, Stroke::new(2_f32, c.trace));
+        p.circle(point, 4., c.surface, Stroke::new(2_f32, stroke));
         let label = format!(
             "{:.3} ms   ·   {:.3} ms wait",
             f64::from(sample.duration_us) * 0.001,

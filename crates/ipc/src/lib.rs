@@ -22,6 +22,17 @@ pub use client::Client;
 #[cfg(windows)]
 pub use host::Host;
 
+/// Convert an output target to the base render-loop budget. Round to the
+/// nearest milli-FPS and keep nonzero requests within the timer's range.
+/// Zero or an unsupported multiplier means that no scaling is known.
+pub fn base_rate(request: u32, multiplier: u32) -> u32 {
+    if request == 0 || !(2..=8).contains(&multiplier) {
+        request
+    } else {
+        ((request.saturating_add(multiplier / 2)) / multiplier).max(10_000)
+    }
+}
+
 /// The original add-on IDs remain distinct from the native presentation DLLs.
 #[repr(u32)]
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -52,6 +63,7 @@ pub enum FrameSource {
     D3d9Injection = 29,
     /// A ButterCap hook DLL pacing an explicitly selected desktop OpenGL process.
     OpenGlInjection = 30,
+    DirectDrawInjection = 31,
 }
 
 impl FrameSource {
@@ -89,6 +101,7 @@ impl std::fmt::Display for FrameSource {
             Self::D3d8Injection => f.write_str("Direct3D 8 injection"),
             Self::D3d9Injection => f.write_str("Direct3D 9 injection"),
             Self::OpenGlInjection => f.write_str("OpenGL injection"),
+            Self::DirectDrawInjection => f.write_str("DirectDraw"),
             Self::Vulkan | Self::VulkanLayer => f.write_str("Vulkan"),
             api => write!(f, "Direct3D {}", api.graphics_api().unwrap_or(*api as u32)),
         }

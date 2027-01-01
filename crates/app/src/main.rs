@@ -3,8 +3,11 @@
 
 mod chart;
 mod dialogs;
+mod i18n;
 mod platform;
 mod running;
+mod settings;
+mod shell;
 mod state;
 mod steam;
 mod theme;
@@ -40,6 +43,9 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    if shell::restore_existing() {
+        return Ok(());
+    }
     let icon = image::load_from_memory_with_format(ICON, image::ImageFormat::Ico)?.into_rgba8();
     let icon = Arc::new(egui::IconData {
         width: icon.width(),
@@ -47,6 +53,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         rgba: icon.into_raw(),
     });
     let viewport = egui::ViewportBuilder::default()
+        .with_active(std::env::args_os().nth(1).as_deref() != Some("--tray".as_ref()))
         .with_title("ButterCap")
         .with_icon(icon.clone())
         .with_inner_size([794., 700.])

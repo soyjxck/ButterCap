@@ -7,6 +7,7 @@ pub(crate) const SAMPLE: usize = 8;
 pub(crate) const COMMAND: usize = 8;
 pub(crate) const BUFFER: usize = HEADER + CAPACITY * SAMPLE;
 const SDK: u32 = u32::from_le_bytes(*b"FPP2");
+const SDK_FRAME_GENERATION: u32 = u32::from_le_bytes(*b"FPF2");
 const ADDON: u32 = u32::from_le_bytes(*b"FPA2");
 const GRAPHICS: u32 = u32::from_le_bytes(*b"FPG2");
 
@@ -43,6 +44,7 @@ pub(crate) fn parse_command(bytes: &[u8; COMMAND]) -> io::Result<u32> {
 pub(crate) struct Report {
     pub(crate) source: FrameSource,
     pub(crate) ceiling: u32,
+    pub(crate) multiplier: u32,
     pub(crate) acknowledged: u32,
     pub(crate) count: usize,
     pub(crate) dropped: u32,
@@ -53,11 +55,15 @@ pub(crate) fn prepare(
     samples: &mut Receiver,
     source: FrameSource,
     ceiling: u32,
+    multiplier: u32,
     (acknowledged, generation): (u32, u32),
 ) -> usize {
     let (tag, field) = if let Some(api) = source.graphics_api() {
         // The maximum ceiling fits in 20 bits. The top byte carries the API.
         (GRAPHICS, (api << 24) | ceiling)
+    } else if source == FrameSource::Sdk && (1..=8).contains(&multiplier) {
+        // Preserve FPP2 byte-for-byte for callers that have no FG data.
+        (SDK_FRAME_GENERATION, (multiplier << 24) | ceiling)
     } else if source == FrameSource::Sdk {
         (SDK, ceiling)
     } else {
@@ -87,8 +93,15 @@ pub(crate) fn prepare(
 impl Report {
     pub(crate) fn decode(header: &[u8; HEADER], expected: u32) -> io::Result<Self> {
         let field = read(header, 4);
+        let mut multiplier = 0;
         let (source, ceiling) = match read(header, 0) {
             SDK if valid(field) => (FrameSource::Sdk, field),
+            SDK_FRAME_GENERATION
+                if valid(field & 0x00ff_ffff) && (1..=8).contains(&(field >> 24)) =>
+            {
+                multiplier = field >> 24;
+                (FrameSource::Sdk, field & 0x00ff_ffff)
+            }
             GRAPHICS if valid(field & 0x00ff_ffff) => (
                 FrameSource::graphics_dll(field >> 24).ok_or(ErrorKind::InvalidData)?,
                 field & 0x00ff_ffff,
@@ -109,6 +122,7 @@ impl Report {
                     28 => FrameSource::D3d8Injection,
                     29 => FrameSource::D3d9Injection,
                     30 => FrameSource::OpenGlInjection,
+                    31 => FrameSource::DirectDrawInjection,
                     _ => return Err(ErrorKind::InvalidData.into()),
                 },
                 0,
@@ -123,6 +137,7 @@ impl Report {
         Ok(Self {
             source,
             ceiling,
+            multiplier,
             acknowledged,
             count,
             dropped: read(header, 16),
@@ -180,7 +195,7 @@ mod tests {
                 tx.push(command.1, frame);
             }
             let mut packet = [0; BUFFER];
-            prepare(&mut packet, &mut rx, FrameSource::Sdk, 0, command);
+            prepare(&mut packet, &mut rx, FrameSource::Sdk, 0, 0, command);
             let report = Report::decode(packet[..HEADER].try_into().unwrap(), command.0).unwrap();
             assert_eq!((report.count, report.dropped), expected);
         }
@@ -197,12 +212,19 @@ mod tests {
                 wait_us: 5000,
             },
         );
-        let n = prepare(&mut packet, &mut rx, FrameSource::Sdk, 144_000, (60_000, 1));
+        let n = prepare(
+            &mut packet,
+            &mut rx,
+            FrameSource::Sdk,
+            144_000,
+            0,
+            (60_000, 1),
+        );
         assert_eq!(
             &packet[..n],
             b"FPP2\x80\x32\x02\0\x60\xea\0\0\x01\0\0\0\0\0\0\0\x1b\x41\0\0\x88\x13\0\0"
         );
-        let n = prepare(&mut packet, &mut rx, FrameSource::Vulkan, 0, (0, 2));
+        let n = prepare(&mut packet, &mut rx, FrameSource::Vulkan, 0, 0, (0, 2));
         assert_eq!(&packet[..n], b"FPA2\x0e\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
     }
 
@@ -225,6 +247,7 @@ mod tests {
             FrameSource::DxgiProxy,
             FrameSource::DxgiInjection,
             FrameSource::D3d8Injection,
+            FrameSource::DirectDrawInjection,
         ] {
             let ceiling = if source == FrameSource::Sdk {
                 144_000
@@ -237,7 +260,7 @@ mod tests {
             };
             tx.push(0, frame);
             tx.push(1, frame);
-            let size = prepare(&mut packet, &mut rx, source, ceiling, (60_000, 1));
+            let size = prepare(&mut packet, &mut rx, source, ceiling, 0, (60_000, 1));
             assert_eq!(size, 28);
             assert_eq!(&packet[..4], if ceiling == 0 { b"FPA2" } else { b"FPP2" });
             let report = Report::decode(packet[..HEADER].try_into().unwrap(), 60_000).unwrap();
@@ -266,7 +289,7 @@ mod tests {
         for api in 9..=13 {
             let source = FrameSource::graphics_dll(api).unwrap();
             for ceiling in [0, 10_000, 144_000, 1_000_000] {
-                prepare(&mut packet, &mut rx, source, ceiling, (0, 1));
+                prepare(&mut packet, &mut rx, source, ceiling, 0, (0, 1));
                 assert_eq!(&packet[..4], b"FPG2");
                 assert_eq!(packet[7], api as u8);
                 let report = Report::decode(packet[..HEADER].try_into().unwrap(), 0).unwrap();
@@ -284,6 +307,32 @@ mod tests {
         ] {
             write(&mut h, 4, invalid);
             assert!(Report::decode(&h, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn generated_frames_use_a_validated_sdk_extension() {
+        let (_, mut rx) = queue::channel();
+        let mut packet = [0; BUFFER];
+        for multiplier in 1..=8 {
+            prepare(
+                &mut packet,
+                &mut rx,
+                FrameSource::Sdk,
+                144_000,
+                multiplier,
+                (59_940, 1),
+            );
+            assert_eq!(&packet[..4], b"FPF2");
+            let report = Report::decode(packet[..HEADER].try_into().unwrap(), 59_940).unwrap();
+            assert_eq!(
+                (report.source, report.ceiling, report.multiplier),
+                (FrameSource::Sdk, 144_000, multiplier)
+            );
+        }
+        for invalid in [0, 9 << 24, (1 << 24) | 9999, (8 << 24) | 1_000_001] {
+            write(&mut packet, 4, invalid);
+            assert!(Report::decode(packet[..HEADER].try_into().unwrap(), 59_940).is_err());
         }
     }
 

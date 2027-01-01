@@ -19,6 +19,10 @@ crate-type = ["cdylib"]
 buttercap-ipc = { path = "../ipc" }
 buttercap-limiter = { path = "../limiter" }
 minhook = "0.9.0"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_DirectDraw",
+] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",

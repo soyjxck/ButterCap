@@ -10,7 +10,7 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-// Declarations for hosts with a C-compatible FFI. All four functions are
+// Declarations for hosts with a C-compatible FFI. The functions are
 // implemented by crates/native in Rust.
 const HEADER: &str = r#"#ifndef BUTTERCAP_H
 #define BUTTERCAP_H
@@ -23,6 +23,8 @@ typedef struct fp_context fp_context;
 __declspec(dllimport) fp_context* __cdecl fp_create(uint32_t local_ceiling);
 /* Call before presenting. Returns the effective ceiling in milli-FPS. */
 __declspec(dllimport) uint32_t __cdecl fp_wait(fp_context* context);
+typedef int32_t (__cdecl *fp_sleep_fn)(void* user, uint32_t base_millifps);
+__declspec(dllimport) uint32_t __cdecl fp_begin_frame(fp_context* context, uint32_t multiplier, fp_sleep_fn sleep, void* user);
 /* Reset across a pause. Do not race any call with another on one context. */
 __declspec(dllimport) void __cdecl fp_reset(fp_context* context);
 __declspec(dllimport) void __cdecl fp_destroy(fp_context* context);
@@ -67,9 +69,12 @@ pub fn stage_graphics(root: &Path, output: &Path, bits: u8) -> Result<Vec<PathBu
 }
 
 pub fn stage(root: &Path) -> Result<Vec<PathBuf>> {
-    let artifacts = root.join("artifacts");
+    stage_under(root, &root.join("artifacts"))
+}
+
+fn stage_under(root: &Path, artifacts: &Path) -> Result<Vec<PathBuf>> {
     let output = artifacts.join("ButterCap");
-    let build = |target: &str| artifacts.join("rust").join(target).join("release");
+    let build = |target: &str| root.join("artifacts/rust").join(target).join("release");
     let x64 = build(X64);
     let files = [
         (x64.join("ButterCap.exe"), "ButterCap.exe"),
@@ -87,6 +92,11 @@ pub fn stage(root: &Path) -> Result<Vec<PathBuf>> {
         (root.join("docs/Usage.md"), "Usage.md"),
         (root.join("docs/Godot.md"), "sdk/Godot.md"),
         (root.join("docs/Integration.md"), "sdk/Integration.md"),
+        (root.join("docs/Latency.md"), "sdk/Latency.md"),
+        (
+            root.join("sdk/buttercap_latency.hpp"),
+            "sdk/buttercap_latency.hpp",
+        ),
     ];
     fs::create_dir_all(output.join("sdk"))?;
     let mut staged = Vec::new();
@@ -100,6 +110,10 @@ pub fn stage(root: &Path) -> Result<Vec<PathBuf>> {
         };
         let dir = output.join("sdk").join(arch);
         fs::create_dir_all(&dir)?;
+        let addon = output.join("addons").join(format!("ButterCap.addon{bits}"));
+        fs::create_dir_all(output.join("addons"))?;
+        fs::copy(build(target).join("buttercap_addon.dll"), &addon)?;
+        staged.push(addon);
         for name in ["ButterCapDxgiProxy.dll", "ButterCapDxgiHook.dll"] {
             let path = output.join("graphics").join(arch).join(name);
             fs::copy(build(target).join("ButterCapDxgiProxy.dll"), &path)
@@ -177,6 +191,9 @@ fn sources(root: &Path) -> Result<Vec<PathBuf>> {
         "third_party/glasscap/LICENSE.txt",
         "third_party/glasscap/NOTICE.md",
         "sdk/buttercap_graphics.h",
+        "sdk/buttercap_latency.hpp",
+        "docs/Latency.md",
+        "docs/DirectDraw.md",
         "sdk/godot/ButterCapDirectX.gdextension",
         "sdk/godot/ButterCapOpenGL.gdextension",
         "docs/Usage.md",
@@ -264,9 +281,8 @@ fn archive(file: &Path, mut files: Vec<Entry>) -> Result<()> {
     Ok(())
 }
 
-pub fn archives(root: &Path) -> Result<()> {
-    let dist = stage(root)?;
-    let artifacts = root.join("artifacts");
+pub fn archives(root: &Path, artifacts: &Path) -> Result<()> {
+    let dist = stage_under(root, artifacts)?;
     let output = artifacts.join("ButterCap");
     let expected = buttercap_controller::WINDOWS_FILES;
     ensure!(

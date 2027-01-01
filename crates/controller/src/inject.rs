@@ -156,6 +156,16 @@ fn check_process_image(process: HANDLE, expected: &Path) -> io::Result<()> {
 /// Load the matching graphics hook into one explicitly selected, already-launched
 /// process.
 pub fn inject(image: &GameImage, pid: u32, folder: &Path) -> io::Result<()> {
+    crate::check_game(image.image())?;
+    if image
+        .image()
+        .with_file_name(format!("ButterCap.addon{}", image.bits()))
+        .try_exists()?
+    {
+        return Err(io::Error::other(
+            "A ButterCap ReShade add-on is present. Use only one limiter.",
+        ));
+    }
     if pid == 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }

@@ -283,6 +283,26 @@ pub fn configure(ctx: &egui::Context) {
     let normal = FontFamily::Proportional;
     let heavy = FontFamily::Name(HEAVY.into());
     if let Some(dir) = crate::platform::fonts() {
+        let fallback = match crate::i18n::language() {
+            "ja" => "meiryo.ttc",
+            "ko" => "malgun.ttf",
+            "th" => "LeelawUI.ttf",
+            "zh-TW" => "msjh.ttc",
+            "zh-CN" => "msyh.ttc",
+            _ => "",
+        };
+        if !fallback.is_empty()
+            && let Ok(bytes) = fs::read(dir.join(fallback))
+        {
+            fonts
+                .font_data
+                .insert(fallback.into(), FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .entry(normal.clone())
+                .or_default()
+                .push(fallback.into());
+        }
         for (family, file) in [(&normal, "segoeui.ttf"), (&heavy, "seguisb.ttf")] {
             if let Ok(bytes) = fs::read(dir.join(file)) {
                 fonts
@@ -317,13 +337,26 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 pub fn words(p: &Painter, xy: Pos2, text: impl ToString, font: FontId, color: Color) -> Rect {
-    p.text(xy, Align2::LEFT_CENTER, text, font, color)
+    p.text(
+        xy,
+        Align2::LEFT_CENTER,
+        crate::i18n::tr(&text.to_string()),
+        font,
+        color,
+    )
 }
 pub fn middle(p: &Painter, xy: Pos2, text: impl ToString, font: FontId, color: Color) {
-    p.text(xy, Align2::CENTER_CENTER, text, font, color);
+    p.text(
+        xy,
+        Align2::CENTER_CENTER,
+        crate::i18n::tr(&text.to_string()),
+        font,
+        color,
+    );
 }
 pub fn clipped(p: &Painter, bounds: Rect, label: &str, font: FontId, color: Color) -> bool {
-    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(crate::i18n::tr(label).to_owned(), font, color);
     job.wrap.max_width = bounds.width().max(1.);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
@@ -552,7 +585,9 @@ impl Palette {
         kind: Kind,
         enabled: bool,
     ) -> Response {
-        let response = action(ui, label, bounds, enabled, || match kind {
+        let id = label;
+        let label = crate::i18n::tr(label);
+        let response = action(ui, id, bounds, enabled, || match kind {
             Kind::Choice(selected) => {
                 WidgetInfo::selected(WidgetType::SelectableLabel, enabled, selected, label)
             }
@@ -613,7 +648,15 @@ impl Palette {
                 Kind::Choice(_) if bounds.height() < 40. => 13.,
                 _ => 15.,
             };
-            let title = p.layout_no_wrap(label.into(), bold(size), fg);
+            let mut title = p.layout_no_wrap(label.into(), bold(size), fg);
+            let available = bounds.width() - if glyph.is_some() { 34. } else { 8. };
+            if title.size().x > available {
+                title = p.layout_no_wrap(
+                    label.into(),
+                    bold((size * available / title.size().x).max(9.5)),
+                    fg,
+                );
+            }
             let offset = if glyph.is_some() { 12. } else { 0. };
             if let Some(g) = glyph {
                 icon(p, center - vec2(title.size().x / 2. + 4., 0.), g, fg);

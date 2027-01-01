@@ -120,6 +120,8 @@ pub fn write(root: &Path, output: &Path) -> Result<()> {
     out.push_str("\n\n==========================================================\n");
     out.push_str("GlassCap runtime injection technique\n\n");
     out.push_str(include_str!("../../third_party/glasscap/LICENSE.txt"));
+    out.push_str("\n\nReShade add-on interface\n\n");
+    out.push_str(include_str!("../../third_party/reshade/LICENSE.md"));
     out.push('\n');
     fs::write(output, out)?;
     Ok(())
