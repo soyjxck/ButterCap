@@ -10,7 +10,7 @@
   <meta property="og:description" content="A portable, open-source frame limiter for Windows. Set an FPS limit per game and see every frame time.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="https://soyjxck.github.io/buttercap/assets/ButterCap.png">
-  <meta property="og:image:alt" content="The Butter Yellow dashboard running the Orbit demo at a 117 FPS limit">
+  <meta property="og:image:alt" content="The Butter Yellow dashboard running the Orbit demo at a 60 FPS limit">
   <link rel="canonical" href="https://soyjxck.github.io/buttercap/">
   <link rel="icon" href="assets/ButterCap-icon.png">
   <link rel="preload" href="assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -57,7 +57,7 @@
       </div>
       <figure class="showcase">
         <a class="screenshot" href="assets/ButterCap.png" aria-label="Enlarge the ButterCap dashboard">
-          <img fetchpriority="high" width="1348" height="842" src="assets/ButterCap.png" alt="Butter Yellow dashboard showing the Orbit demo, a 117 FPS limit, and ten seconds of frame times">
+          <img fetchpriority="high" width="1348" height="842" src="assets/ButterCap.png" alt="Butter Yellow dashboard showing the Orbit demo, a 60 FPS limit, and ten seconds of frame times">
         </a>
         <figcaption role="group" aria-label="Preview an app theme" hidden>
           <button type="button" aria-pressed="true" data-image="ButterCap.png">Butter Yellow</button>
@@ -72,11 +72,11 @@
         <div class="eyebrow mono">01 / Frame times</div>
         <div class="spread">
           <h2 id="timing-title">Look past the average.</h2>
-          <p>At 117 FPS, each frame has about 8.55&nbsp;ms. A spike above the line means a frame took longer. Inspect a real ten-second recording from the Orbit demo.</p>
+          <p>At 60 FPS, each frame has about 16.67&nbsp;ms. A spike above the line means a frame took longer. Inspect a real ten-second recording from the Orbit demo.</p>
         </div>
         <figure id="trace" hidden>
           <figcaption>
-            <span class="target mono">Target 8.55 ms</span>
+            <span class="target mono">Target 16.67 ms</span>
             <output class="mono" for="sample" aria-hidden="true"></output>
           </figcaption>
           <div class="plot">

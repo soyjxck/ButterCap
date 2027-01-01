@@ -10,7 +10,7 @@ themes.addEventListener("click", (event) => {
   }
   const image = screenshot.querySelector("img");
   image.src = screenshot.href = "assets/" + button.dataset.image;
-  image.alt = button.textContent + " dashboard showing Orbit with a 117 FPS limit and a frame-time graph";
+  image.alt = button.textContent + " dashboard showing Orbit with a 60 FPS limit and a frame-time graph";
 });
 themes.hidden = false;
 

@@ -60,7 +60,7 @@ The update needs write access and a complete portable folder. If the package lay
 
 ## Try the limiter
 
-Select **Orbit demo**. Click the arrow beside **Start demo** to choose **Direct3D 11** or **OpenGL**, then press **Start demo**. The small Orbit window uses the corresponding ButterCap DLL. Stop the demo before changing renderers. ButterCap remembers the selected renderer. Select **60** and look for about **16.67 ms** between frames. Switch to **117** for about **8.55 ms**. This preset is a starting point just below a 120 Hz refresh rate. ButterCap does not change the display mode or VSync.
+Select **Orbit demo**. Click the arrow beside **Start demo** to choose **Direct3D 11** or **OpenGL**, then press **Start demo**. The small Orbit window uses the corresponding ButterCap DLL. Stop the demo before changing renderers. ButterCap remembers the selected renderer. Select **60** and look for the dashed line at **16.67 ms**. Hover over the trace to compare individual frames with that target. ButterCap does not change the display mode or VSync.
 
 With the Orbit window focused, **Space** pauses or resumes it and **Esc** closes it. Stopping Orbit from ButterCap closes the demo it started. Orbit always keeps its own 144 FPS ceiling, including when you switch ButterCap off.
 

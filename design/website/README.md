@@ -11,6 +11,6 @@
 
 ## Maintaining the site
 
-The [static page](../../website/index.html) uses [Inter and IBM Plex Mono](../../website/assets/fonts/README.md) served locally. The three product screenshots and icon match the files in `docs/`. Refresh both sets when the interface changes. The chart uses [a real Orbit export](../../website/assets/Orbit.csv) captured at a 117 FPS cap on Windows with Direct3D 11. Its timing values illustrate that session only.
+The [static page](../../website/index.html) uses [Inter and IBM Plex Mono](../../website/assets/fonts/README.md) served locally. The three product screenshots and icon match the files in `docs/`. Refresh both sets when the interface changes. The chart uses [a real Orbit export](../../website/assets/Orbit.csv) captured at a 60 FPS cap on Windows with Direct3D 11. Its timing values illustrate that session only.
 
 The [Website workflow](../../.github/workflows/pages.yml) publishes only `website/` from `main` to GitHub Pages. After a website change, run **Actions → Website → Run workflow** from `main`. Publishing a new release also runs the workflow. It looks up the latest stable Windows ZIP and signature, then updates the version and download links in the staged page. Keep the version label and release links in the format the workflow expects.

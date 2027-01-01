@@ -14,7 +14,7 @@
 
 [**Download for Windows x64**](https://github.com/soyjxck/buttercap/releases/latest) &nbsp; · &nbsp; [Website](https://soyjxck.github.io/buttercap/) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/buttercap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
 
-<img src="docs/ButterCap.png" width="760" alt="ButterCap in Butter Yellow, showing the Orbit demo with a 117 FPS cap and an 8.55 ms frame-time target">
+<img src="docs/ButterCap.png" width="760" alt="ButterCap in Butter Yellow, showing the Orbit demo with a 60 FPS cap and a 16.67 ms frame-time target">
 
 [**Butter Yellow**](docs/ButterCap.png) · [Dark](docs/ButterCapDark.png) · [Light](docs/ButterCapLight.png)
 
@@ -30,11 +30,11 @@ Choose **Theme** to change the appearance of the dashboard, dialogs, file browse
 
 1. Download the ZIP ending in `-win-x64.zip` from the [latest release](https://github.com/soyjxck/buttercap/releases/latest). Extract the whole folder somewhere writable and open **ButterCap.exe**.
 2. Open **Game profiles**, select **Orbit demo** and click **Start demo**. The arrow beside the button lets you choose Direct3D 11 or OpenGL.
-3. Select **60 FPS** and look for a line near **16.67 ms**. Switch to **117 FPS**, a preset for 120 Hz displays, and the target moves to **8.55 ms**.
+3. Select **60 FPS**. The dashed line marks the **16.67 ms** target. A spike above the line means that frame took longer.
 4. Hover over the graph to inspect a frame. **Freeze** holds the view while the demo keeps running. Press <kbd>Ctrl</kbd> + <kbd>S</kbd> to save the visible samples as CSV.
 
 <p align="center">
-  <img src="docs/Orbit.png" width="460" alt="Orbit demo with three markers moving around a dial at a 117 FPS cap">
+  <img src="docs/Orbit.png" width="460" alt="Orbit demo with three markers moving around a dial at a 60 FPS cap">
 </p>
 
 Turn off **Frame limit** to release ButterCap’s limit. Orbit still has its own 144 FPS ceiling. Games can also have a lower limit of their own.

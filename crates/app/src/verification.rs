@@ -187,6 +187,9 @@ impl Run {
             self.stage = match self.stage {
                 Stage::Idle => {
                     ensure!(model.theme == Theme::ButterYellow);
+                    ensure!(model.active.demo && model.profile().request() == 117_000);
+                    // Select the same 60 FPS preset shown in the public Orbit walkthrough.
+                    model.rate(60_000);
                     model.choose_game_in(Some(&model.folder.join("game")));
                     Stage::Picker
                 }
@@ -329,8 +332,8 @@ impl Run {
                 }
                 Stage::Orbit => {
                     ensure!(session(model)?.source == FrameSource::Direct3D11Dll);
-                    ensure!(model.active.demo && model.profile().request() == 117_000);
-                    ensure!(n > 60 && model.frames.fps <= 121.68 && model.frames.mean_wait_ms > 0.);
+                    ensure!(model.active.demo && model.profile().request() == 60_000);
+                    ensure!(n > 60 && model.frames.fps <= 62.4 && model.frames.mean_wait_ms > 0.);
                     save_orbit(model, "OrbitWindow.png", Theme::ButterYellow)?;
                     model.set_theme(Theme::Dark);
                     Stage::Dark

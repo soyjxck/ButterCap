@@ -171,7 +171,7 @@ pub fn run(root: &Path) -> Result<()> {
     );
     let csv = fs::read_to_string(dir.join("Orbit.csv"))?;
     ensure!(
-        csv.lines().count() > 20 && csv.lines().skip(1).all(|row| row.contains(",117,144,")),
+        csv.lines().count() > 20 && csv.lines().skip(1).all(|row| row.contains(",60,144,")),
         "Unexpected frozen CSV contents"
     );
     ensure!(
