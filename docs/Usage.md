@@ -41,7 +41,13 @@ Open **Theme** in the title bar to switch between **Butter Yellow**, **Light** a
 
 ## Updates
 
-**Upgrading from v0.5.0 or v0.6.0?** Download the [latest Windows ZIP](https://github.com/soyjxck/buttercap/releases/latest) manually. Version 0.5.0 predates the updater, and v0.6.0 expects the previous capitalization of the repository name. Close your games, remove any managed proxy or add-on, and exit ButterCap. Back up `profiles.json`, extract the new ZIP into a fresh writable folder and copy your profiles there.
+**Upgrading from v0.5.0 or v0.6.0?** Install the [latest Windows ZIP](https://github.com/soyjxck/buttercap/releases/latest) manually. Version 0.5.0 predates the updater, and v0.6.0 expects the previous capitalization of the repository name.
+
+1. Close Orbit and your games. In the old copy, turn off **Start with Windows** if enabled, remove managed DXGI proxies and ButterCap add-ons, then exit.
+2. Extract the complete ZIP into a fresh writable folder. Keep your old folder as a backup. Copy `profiles.json`, `ButterCap.settings.json`, `ButterCap.theme` and `ButterCap.updates` beside the new `ButterCap.exe` if present.
+3. Launch the new copy, restore startup and game integrations as needed, and recreate any shortcuts that point to the old copy.
+
+### In-app updates
 
 Open **Guide** using the question mark in the title bar or press **F1**. A complete Windows build checks for a newer stable [GitHub release](https://github.com/soyjxck/buttercap/releases/latest) on startup. Turn off **Check on startup** for manual checks only. The preference lives in `ButterCap.updates`. The check contacts GitHub without uploading game profiles or frame data.
 

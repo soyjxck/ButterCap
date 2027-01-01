@@ -96,6 +96,10 @@ pub(super) fn check() -> Result<Option<Update>> {
     #[cfg(not(feature = "update-verification"))]
     let (latest, downloads) = (LATEST, DOWNLOADS);
     let release: Release = serde_json::from_slice(&fetch(latest, 1024 * 1024, 0)?)?;
+    select_update(release, downloads)
+}
+
+fn select_update(release: Release, downloads: &str) -> Result<Option<Update>> {
     let version = Version::parse(
         release
             .tag_name
@@ -214,7 +218,36 @@ fn verify_signature(bytes: &[u8], signature: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::verify_signature;
+    use super::{DOWNLOADS, Release, select_update, verify_signature};
+
+    #[test]
+    fn accepts_lowercase_github_downloads_only_from_the_pinned_project() {
+        let release = || -> Release {
+            let base = "https://github.com/soyjxck/buttercap/releases/download/v99.0.0";
+            let name = "ButterCap-99.0.0-win-x64.zip";
+            serde_json::from_value(serde_json::json!({
+                "tag_name": "v99.0.0", "draft": false, "prerelease": false,
+                "assets": [
+                    {
+                        "name": name, "browser_download_url": format!("{base}/{name}"),
+                        "state": "uploaded", "size": 4096, "digest": format!("sha256:{}", "a".repeat(64))
+                    },
+                    {
+                        "name": format!("{name}.sig"), "browser_download_url": format!("{base}/{name}.sig"),
+                        "state": "uploaded", "size": 64
+                    }
+                ]
+            }))
+            .unwrap()
+        };
+        assert!(select_update(release(), DOWNLOADS).unwrap().is_some());
+        for index in 0..2 {
+            let mut other = release();
+            let url = &mut other.assets[index].browser_download_url;
+            *url = url.replace("/soyjxck/", "/other/");
+            assert!(select_update(other, DOWNLOADS).is_err());
+        }
+    }
 
     // Signed once with the release key. This is not an installable ZIP.
     const MESSAGE: &[u8] = b"ButterCap signature validation fixture";
