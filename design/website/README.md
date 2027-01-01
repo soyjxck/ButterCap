@@ -1,6 +1,6 @@
 # ButterCap website
 
-[Orbit](01-orbit.png) was selected for the [live site](https://soyjxck.github.io/buttercap/). The other concepts explored a physical dial in [Vernier](02-vernier.png) and a racing illustration in [Apex](03-apex.png). All three are ImageGen studies. The [generation prompts](prompts.md) describe the art direction.
+The [live site](https://soyjxck.github.io/buttercap/) combines the white [Orbit layout](01-orbit.png) with the [yellow racing header](04-race-header.png) adapted from [Apex](03-apex.png). The car carries the number 60 to match the Orbit recording. [Vernier](02-vernier.png) explored a physical dial. The [ImageGen prompts](prompts.md) describe the art direction.
 
 ## What informed the design
 

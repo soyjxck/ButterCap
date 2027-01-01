@@ -10,6 +10,7 @@ Cargo.lock text eol=lf
 *.manifest text eol=lf
 *.ico binary
 *.png binary
+*.webp binary
 *.woff2 binary
 website/*.html text eol=lf
 website/*.css text eol=lf

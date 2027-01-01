@@ -40,23 +40,38 @@ button { font: inherit; letter-spacing: inherit; color: inherit; cursor: pointer
 .wrap { width: min(100% - 2 * var(--gutter), 1380px); margin-inline: auto }
 .mono { font: 400 .9rem/1.5 "IBM Plex Mono", monospace; letter-spacing: -.025em }
 
-.masthead, footer, nav, .brand, .repo, .actions, .download, .text-link, .release, .release > *, .showcase figcaption, .showcase button, .trace-end, #trace figcaption {
+footer, nav, .brand, .repo, .actions, .download, .text-link, .release, .release > *, .showcase figcaption, .showcase button, .trace-end, #trace figcaption {
   display: flex;
   align-items: center;
 }
-.masthead, footer, .trace-end, #trace figcaption { justify-content: space-between }
-.masthead {
-  min-height: clamp(66px, 4.8vw, 80px);
-  border-bottom: 1px solid #acaeaa;
+footer, .trace-end, #trace figcaption { justify-content: space-between }
+.masthead { background: #fed21f; color: #0b0a06 }
+.masthead nav {
+  min-height: clamp(54px, 4.7vw, 76px);
+  border-bottom: 1px solid #17130c5c;
 }
-.brand { gap: .45em; font-weight: 810; font-size: clamp(1.6rem, 2.12vw, 2.05rem); letter-spacing: -.035em }
+.race-banner {
+  display: block;
+  width: min(91%, 1420px);
+  margin: auto;
+  aspect-ratio: 5.26;
+}
+.race-banner img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 40%;
+  mask-image: linear-gradient(to right, transparent, black 1.6%, black 99%, transparent),
+              linear-gradient(to bottom, transparent, black 12%, black 89%, transparent);
+  mask-composite: intersect;
+}
+.brand { gap: .45em; font-weight: 810; font-size: 1.35rem; letter-spacing: -.035em }
 .brand img { width: 1.48em }
 nav { gap: clamp(20px, 3.3vw, 52px); font-size: clamp(.97rem, 1.27vw, 1.22rem); font-weight: 555; letter-spacing: -.03em }
 nav a { padding-block: 10px; text-underline-offset: .36em }
 nav a:hover, nav a[aria-current] { text-decoration: underline; text-decoration-thickness: .12em }
 nav a[aria-current] { font-weight: 690 }
-.repo { position: relative; gap: .4em; font-weight: 650; padding-left: clamp(22px, 2.6vw, 40px) }
-.repo::before { content: ""; position: absolute; left: 0; height: 1.4em; width: 1px; background: #92918b }
+.repo { margin-left: auto; gap: .4em; font-weight: 650 }
 .repo svg:first-child { font-size: 1.32em }
 .repo svg:last-child { font-size: .98em }
 
@@ -179,7 +194,6 @@ details p { color: #454541; line-height: 1.6; max-width: 74ch; font-size: 1.08re
 details p:last-child { margin-bottom: 2em }
 details a { text-decoration: underline; text-underline-offset: .18em; color: var(--ink) }
 footer { padding-bottom: 42px; gap: 26px }
-footer .brand { font-size: 1.35rem }
 footer nav { gap: 24px; font-size: .98rem }
 
 @media (max-width: 980px) {
@@ -188,10 +202,8 @@ footer nav { gap: 24px; font-size: .98rem }
   .spread p { max-width: 56ch }
 }
 @media (max-width: 700px) {
-  .masthead { flex-wrap: wrap; padding-top: 14px }
-  .masthead nav { order: 2; width: 100%; justify-content: space-between; margin-top: 5px; font-size: .9rem; gap: 14px }
-  .masthead .repo { position: absolute; top: 13px; right: var(--gutter); font-size: .99rem; padding-left: 0 }
-  .repo::before { display: none }
+  .masthead nav { min-height: 48px; font-size: .9rem; gap: clamp(12px, 3.6vw, 24px) }
+  .race-banner { width: 93%; aspect-ratio: 4.35 }
   .hero { padding-top: 33px }
   h1 { font-size: clamp(2.9rem, 13.5vw, 5.25rem) }
   .hero > p { font-size: 1.21rem; line-height: 1.32; margin-top: 12px; max-width: 24ch }
@@ -208,6 +220,7 @@ footer nav { gap: 24px; font-size: .98rem }
   footer nav { justify-content: space-between; width: 100%; gap: 10px; flex-wrap: wrap }
 }
 @media (max-width: 485px) {
+  .repo svg:last-child { display: none }
   .actions { flex-direction: column; gap: 6px }
   .actions .text-link { font-size: .92rem }
   .actions .download { width: min(100%, 310px) }
@@ -218,9 +231,9 @@ footer nav { gap: 24px; font-size: .98rem }
   .plot { height: 132px }
   h2 { font-size: 2.4rem }
 }
-@media (max-width: 355px) {
-  .brand { font-size: 1.36rem }
-  .masthead .repo { top: 10px; font-size: .9rem }
+@media (max-width: 375px) {
+  .repo span { display: none }
+  .repo { justify-content: flex-end; min-width: 28px }
   .masthead nav { gap: 8px; font-size: .83rem }
   .actions .download { padding-inline: 12px }
   .showcase button { padding-inline: 5px; font-size: .78rem }
