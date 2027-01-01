@@ -145,6 +145,11 @@ struct Hint {
 }
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // Keep the user's pointer position from placing a tooltip over a desktop capture.
+        #[cfg(feature = "verification")]
+        if std::env::args_os().nth(1).as_deref() == Some("--verify".as_ref()) {
+            return div();
+        }
         let c = self.theme.colors();
         div()
             .font_family("Segoe UI")

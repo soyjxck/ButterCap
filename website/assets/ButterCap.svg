@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -2 1150 186" role="img" aria-label="ButterCap">
+<g transform="translate(0 2)">
+<path d="M15 62h36a8 8 0 0 1 0 16H15a8 8 0 0 1 0-16ZM8 89h43a8 8 0 0 1 0 16H8a8 8 0 0 1 0-16Z"/>
+<path fill-rule="evenodd" d="M65 50q0-10 10-15l70-34q8-4 17 0l56 28q9 4 9 15v55q0 10-10 15l-69 34q-9 4-18 0l-56-28q-9-4-9-15ZM78 43q-4 2 0 4l55 27q6 3 12 0l48-24-61-30ZM140 16l61 30 13-6q4-2 0-4l-55-27q-6-3-12 0Z"/>
+</g>
+<g transform="translate(282 2) skewX(-14)">
+  <path fill-rule="evenodd" d="M0 0h72q42 0 42 34 0 26-24 34 26 6 26 34 0 43-49 43H0ZM46 27v30h11q13 0 13-16 0-14-13-14ZM46 84v33h12q14 0 14-17 0-16-14-16Z"/>
+  <path transform="translate(120 34)" d="M0 0h40v71q0 9 8 9 10 0 10-13V0h40v111H59v-13q-11 16-31 16Q0 114 0 84Z"/>
+  <path transform="translate(220 8)" d="M0 26h13V0h40v26h28V0h40v26h17v30h-17v41q0 10 10 10h7v30h-28q-29 0-29-28V56H53v41q0 10 10 10h6v30H42q-29 0-29-28V56H0Z"/>
+  <path fill-rule="evenodd" transform="translate(359 31)" d="M99 70H61q0 20-11 20-11 0-11-19v-6h60v-8Q99 0 50 0T0 59q0 58 50 58 45 0 49-47ZM39 45q0-18 11-18t11 18Z"/>
+  <path transform="translate(461 34)" d="M0 0h39v18Q48-2 71-1v43h-8q-23 0-23 21v48H0Z"/>
+  <path transform="translate(533 -2)" d="M120 64H74v-9q0-20-13-20T48 69v10q0 36 13 36t13-24v-8h46v12q0 55-60 55-60 0-60-75Q0 0 61 0q59 0 59 57Z"/>
+  <path fill-rule="evenodd" transform="translate(657 31)" d="M4 40Q5 0 54 0q46 0 46 39v75H61v-12q-9 15-29 15Q0 117 0 85q0-28 36-35l18-4q7-2 7-10 0-10-9-10t-10 14ZM61 63l-11 4q-11 4-11 14 0 9 9 9 13 0 13-19Z"/>
+  <path fill-rule="evenodd" transform="translate(762 34)" d="M0 0h39v12Q47-3 67-3q37 0 37 58 0 59-38 59-16 0-26-14v46H0ZM40 54q0 29 12 29t12-29q0-27-12-27T40 54Z"/>
+</g>
+</svg>

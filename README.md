@@ -1,18 +1,20 @@
 <p align="center">
-  <img src="docs/header.svg" width="100%" alt="ButterCap — frame limiting and live pacing for Windows">
+  <a href="https://soyjxck.github.io/buttercap/"><img src="website/assets/ButterCap-60.webp" width="100%" alt="ButterCap website — frame limiting and live pacing for Windows"></a>
 </p>
 
 <div align="center">
 
 **Set an FPS cap for each game and see how evenly the frames arrive.**
 
-[![Latest release](https://img.shields.io/github/v/release/soyjxck/buttercap?label=release&color=e7b848&labelColor=302108)](https://github.com/soyjxck/buttercap/releases/latest)
-[![Total downloads](https://img.shields.io/github/downloads/soyjxck/buttercap/total?label=downloads&color=e7b848&labelColor=302108)](https://github.com/soyjxck/buttercap/releases)
-[![Windows x64](https://img.shields.io/badge/Windows-x64-e7b848?labelColor=302108)](https://github.com/soyjxck/buttercap/releases/latest)
-[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-e7b848?labelColor=302108)](Cargo.toml)
-[![MIT license](https://img.shields.io/github/license/soyjxck/buttercap?color=e7b848&labelColor=302108)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/soyjxck/buttercap?label=release&color=ffd32a&labelColor=171611)](https://github.com/soyjxck/buttercap/releases/latest)
+[![Total downloads](https://img.shields.io/github/downloads/soyjxck/buttercap/total?label=downloads&color=ffd32a&labelColor=171611)](https://github.com/soyjxck/buttercap/releases)
+[![Windows x64](https://img.shields.io/badge/Windows-x64-ffd32a?labelColor=171611)](https://github.com/soyjxck/buttercap/releases/latest)
+[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-ffd32a?labelColor=171611)](Cargo.toml)
+[![MIT license](https://img.shields.io/github/license/soyjxck/buttercap?color=ffd32a&labelColor=171611)](LICENSE)
 
 [**Download for Windows x64**](https://github.com/soyjxck/buttercap/releases/latest) &nbsp; · &nbsp; [Website](https://soyjxck.github.io/buttercap/) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/buttercap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
+
+Sponsor ButterCap on [**Ko-fi**](https://ko-fi.com/soyjack) or [**Buy Me a Coffee**](https://buymeacoffee.com/soyjack)
 
 <img src="docs/ButterCap.png" width="760" alt="ButterCap in Butter Yellow, showing the Orbit demo with a 60 FPS cap and a 16.67 ms frame-time target">
 

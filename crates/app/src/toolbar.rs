@@ -9,49 +9,22 @@ use appearance::Theme;
 use buttercap_controller::same_path;
 use gpui::{prelude::*, *};
 
-fn brand(theme: Theme, width: f32, height: f32) -> Div {
+fn brand(theme: Theme, width: f32, height: f32) -> Stateful<Div> {
     let c = theme.colors();
-    let icon = |data: &str, color| {
-        svg()
-            .data(
-                format!(
-                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 30">{data}</svg>"#
-                )
-                .as_bytes(),
-            )
-            .absolute()
-            .size_full()
-            .text_color(rgb(color))
-    };
-    const OUTLINE: &str = r#"<path d="M20 10L37 3l17 1v15l-17 8-17-1zM20 10l17 1 17-7M37 11v16M5 10h11M9 16h7M0 22h16" stroke="black" fill="none" stroke-width="1.4"/>"#;
-    let outline = if theme == Theme::Dark {
-        0xf7df82
-    } else {
-        0x191710
-    };
-    let symbol = div()
-        .relative()
-        .w(px(51.))
-        .h(px(28.))
-        .child(icon(
-            r#"<path d="M20 10L37 3l17 1v15l-17 8-17-1z"/>"#,
-            0xffc718,
-        ))
-        .child(icon(r#"<path d="M20 10L37 3l17 1-17 7-17-1z"/>"#, 0xffeb61))
-        .child(icon(r#"<path d="M20 10l17 1v16l-17-1z"/>"#, 0xffdf13))
-        .child(icon(OUTLINE, outline));
+    let ink = if theme == Theme::Dark { c.sun } else { c.text };
+    let wordmark = svg()
+        .data(include_bytes!("../../../website/assets/ButterCap.svg"))
+        .w(px(width * 0.82))
+        .aspect_ratio(1150. / 186.)
+        .text_color(rgb(ink));
     at(0., 0., width, height)
+        .id("wordmark")
+        .role(Role::Image)
+        .aria_label("ButterCap")
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(8.))
-        .child(symbol)
-        .child(label(
-            "ButterCap",
-            if width < 175. { 16. } else { 20. },
-            FontWeight::BOLD,
-            c.text,
-        ))
+        .child(wordmark)
         .window_control_area(WindowControlArea::Drag)
 }
 

@@ -536,6 +536,7 @@ fn profile_chevron_attach_badge_and_saved_theme_are_clickable() {
         test.click(theme.name());
         assert_eq!(test.read(|app| app.model.theme), theme);
         assert_eq!(Theme::load(dir.path()), theme);
+        assert_eq!(test.control("ButterCap").role, Role::Image);
     }
     test.change(|app| app.model.running_games = vec![crate::running::Row::Target(0)]);
     test.click("Attach");

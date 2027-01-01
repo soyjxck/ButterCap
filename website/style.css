@@ -40,7 +40,7 @@ button { font: inherit; letter-spacing: inherit; color: inherit; cursor: pointer
 .wrap { width: min(100% - 2 * var(--gutter), 1380px); margin-inline: auto }
 .mono { font: 400 .9rem/1.5 "IBM Plex Mono", monospace; letter-spacing: -.025em }
 
-footer, nav, .brand, .repo, .actions, .download, .text-link, .release, .release > *, .showcase figcaption, .showcase button, .trace-end, #trace figcaption {
+footer, nav, .sponsor-link, .repo, .support, .actions, .download, .text-link, .release, .release > *, .showcase figcaption, .showcase button, .trace-end, #trace figcaption {
   display: flex;
   align-items: center;
 }
@@ -65,14 +65,13 @@ footer, .trace-end, #trace figcaption { justify-content: space-between }
               linear-gradient(to bottom, transparent, black 12%, black 89%, transparent);
   mask-composite: intersect;
 }
-.brand { gap: .45em; font-weight: 810; font-size: 1.35rem; letter-spacing: -.035em }
-.brand img { width: 1.48em }
 nav { gap: clamp(20px, 3.3vw, 52px); font-size: clamp(.97rem, 1.27vw, 1.22rem); font-weight: 555; letter-spacing: -.03em }
 nav a { padding-block: 10px; text-underline-offset: .36em }
 nav a:hover, nav a[aria-current] { text-decoration: underline; text-decoration-thickness: .12em }
 nav a[aria-current] { font-weight: 690 }
-.repo { margin-left: auto; gap: .4em; font-weight: 650 }
-.repo svg:first-child { font-size: 1.32em }
+.sponsor-link, .repo { gap: .4em; font-weight: 650 }
+.sponsor-link { margin-left: auto }
+.sponsor-link svg, .repo svg:first-child { font-size: 1.32em }
 .repo svg:last-child { font-size: .98em }
 
 .hero { text-align: center; padding-top: clamp(20px, 1.9vw, 34px); padding-bottom: clamp(56px, 6.5vw, 104px) }
@@ -193,6 +192,15 @@ details[open] summary::after { content: "−" }
 details p { color: #454541; line-height: 1.6; max-width: 74ch; font-size: 1.08rem; margin-bottom: 1em }
 details p:last-child { margin-bottom: 2em }
 details a { text-decoration: underline; text-underline-offset: .18em; color: var(--ink) }
+.support {
+  flex-wrap: wrap;
+  gap: 10px clamp(24px, 3.3vw, 52px);
+  padding-block: clamp(26px, 3vw, 44px);
+  border-block: 1px solid var(--ink);
+  margin-bottom: 42px;
+  font-size: clamp(1rem, 1.36vw, 1.3rem);
+}
+.support h2 { margin-right: auto; font-size: clamp(1.6rem, 2.6vw, 2.5rem) }
 footer { padding-bottom: 42px; gap: 26px }
 footer nav { gap: 24px; font-size: .98rem }
 
@@ -216,11 +224,15 @@ footer nav { gap: 24px; font-size: .98rem }
   .mono { font-size: .78rem }
   .ticks { font-size: .7rem }
   .trace-end { margin-top: 18px; gap: 8px }
+  .support h2 { flex-basis: 100% }
   footer { flex-direction: column; align-items: flex-start }
   footer nav { justify-content: space-between; width: 100%; gap: 10px; flex-wrap: wrap }
 }
+@media (max-width: 540px) {
+  .sponsor-link span, .repo span, .repo svg:last-child { display: none }
+  .sponsor-link, .repo { justify-content: center; min-width: 28px }
+}
 @media (max-width: 485px) {
-  .repo svg:last-child { display: none }
   .actions { flex-direction: column; gap: 6px }
   .actions .text-link { font-size: .92rem }
   .actions .download { width: min(100%, 310px) }
@@ -232,9 +244,7 @@ footer nav { gap: 24px; font-size: .98rem }
   h2 { font-size: 2.4rem }
 }
 @media (max-width: 375px) {
-  .repo span { display: none }
-  .repo { justify-content: flex-end; min-width: 28px }
-  .masthead nav { gap: 8px; font-size: .83rem }
+  .masthead nav { gap: 6px; font-size: min(.83rem, 4.2vw) }
   .actions .download { padding-inline: 12px }
   .showcase button { padding-inline: 5px; font-size: .78rem }
 }

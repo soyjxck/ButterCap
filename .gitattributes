@@ -8,6 +8,7 @@
 .gitignore text eol=lf
 Cargo.lock text eol=lf
 *.manifest text eol=lf
+*.svg text eol=lf
 *.ico binary
 *.png binary
 *.webp binary
