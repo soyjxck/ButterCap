@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fafaf8">
+  <title>ButterCap — An open-source FPS limiter for Windows</title>
+  <meta name="description" content="Set an FPS limit for each game, inspect ten seconds of frame times and export the data to CSV. Free, open source and portable for Windows x64.">
+  <meta property="og:title" content="ButterCap — Set the pace.">
+  <meta property="og:description" content="A portable, open-source frame limiter for Windows. Set an FPS limit per game and see every frame time.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://soyjxck.github.io/buttercap/assets/ButterCap.png">
+  <meta property="og:image:alt" content="The Butter Yellow dashboard running the Orbit demo at a 117 FPS limit">
+  <link rel="canonical" href="https://soyjxck.github.io/buttercap/">
+  <link rel="icon" href="assets/ButterCap-icon.png">
+  <link rel="preload" href="assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body id="overview">
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="arrow" viewBox="0 0 20 20">
+      <path d="M4 16 16 4M5 4h11v11" fill="none" stroke="currentColor" stroke-width="2"/>
+    </symbol>
+    <symbol id="github" viewBox="0 0 16 16">
+      <path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.49c-2.23.48-2.7-1.08-2.7-1.08-.36-.93-.89-1.17-.89-1.17-.72-.5.06-.49.06-.49.81.06 1.23.83 1.23.83.71 1.22 1.87.87 2.33.67.07-.52.28-.87.51-1.07-1.77-.2-3.64-.89-3.64-3.96 0-.87.31-1.59.83-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.7 7.7 0 0 1 8 3.73c.68 0 1.36.09 2 .27 1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.52.56.83 1.28.83 2.15 0 3.08-1.87 3.75-3.65 3.95.29.25.54.74.54 1.5v2.31c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/>
+    </symbol>
+  </svg>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="wrap masthead">
+    <a class="brand" href="#overview">
+      <img src="assets/ButterCap-icon.png" alt="" width="44" height="44">ButterCap
+    </a>
+    <nav aria-label="Main">
+      <a href="#overview" aria-current="page">Overview</a>
+      <a href="#compatibility">Compatibility</a>
+      <a href="https://github.com/soyjxck/buttercap/blob/main/docs/Usage.md">Guide</a>
+      <a href="https://github.com/soyjxck/buttercap" class="repo">
+        <svg aria-hidden="true"><use href="#github"/></svg>GitHub<svg aria-hidden="true"><use href="#arrow"/></svg>
+      </a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="headline">
+      <h1 id="headline">Set the pace.</h1>
+      <p>Limit FPS per game and see every frame time.</p>
+      <div class="actions">
+        <a class="download" href="https://github.com/soyjxck/buttercap/releases/download/v0.6.1/ButterCap-0.6.1-win-x64.zip">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M0 3.45 9.7 2.1V11.4H0zM11 1.93 24 0v11.4H11zM0 12.6h9.7v9.3L0 20.55zM11 12.6h13V24l-13-1.93z"/></svg>
+          Download for Windows
+        </a>
+        <a class="text-link" href="https://github.com/soyjxck/buttercap/releases/tag/v0.6.1">What’s new<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <div class="release mono">
+        <span data-version>v0.6.1</span><span>Windows x64</span><a href="https://github.com/soyjxck/buttercap/blob/main/LICENSE" aria-label="MIT license">MIT</a>
+      </div>
+      <figure class="showcase">
+        <a class="screenshot" href="assets/ButterCap.png" aria-label="Enlarge the ButterCap dashboard">
+          <img fetchpriority="high" width="1348" height="842" src="assets/ButterCap.png" alt="Butter Yellow dashboard showing the Orbit demo, a 117 FPS limit, and ten seconds of frame times">
+        </a>
+        <figcaption role="group" aria-label="Preview an app theme" hidden>
+          <button type="button" aria-pressed="true" data-image="ButterCap.png">Butter Yellow</button>
+          <button type="button" aria-pressed="false" data-image="ButterCapDark.png">Dark</button>
+          <button type="button" aria-pressed="false" data-image="ButterCapLight.png">Light</button>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section class="timing" aria-labelledby="timing-title">
+      <div class="wrap">
+        <div class="eyebrow mono">01 / Frame times</div>
+        <div class="spread">
+          <h2 id="timing-title">Look past the average.</h2>
+          <p>At 117 FPS, each frame has about 8.55&nbsp;ms. A spike above the line means a frame took longer. Inspect a real ten-second recording from the Orbit demo.</p>
+        </div>
+        <figure id="trace" hidden>
+          <figcaption>
+            <span class="target mono">Target 8.55 ms</span>
+            <output class="mono" for="sample" aria-hidden="true"></output>
+          </figcaption>
+          <div class="plot">
+            <svg viewBox="0 0 1000 180" preserveAspectRatio="none" aria-hidden="true">
+              <path class="guide"/>
+              <path class="series"/>
+            </svg>
+            <div class="marker"></div>
+            <input id="sample" type="range" min="0" aria-label="Inspect the frame time for a sample" aria-describedby="trace-hint">
+          </div>
+          <div class="ticks mono" aria-hidden="true"><span>0 s</span><span>2 s</span><span>4 s</span><span>6 s</span><span>8 s</span><span>10 s</span></div>
+        </figure>
+        <div class="trace-end">
+          <p id="trace-hint">CPU frame times from Orbit. <span hidden>Drag across the graph or use the arrow keys.</span></p>
+          <a class="text-link" href="assets/Orbit.csv" download>Download CSV<svg aria-hidden="true"><use href="#arrow"/></svg></a>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap details" id="compatibility" aria-labelledby="compat-title">
+      <div class="eyebrow mono">02 / Compatibility</div>
+      <div class="spread">
+        <h2 id="compat-title">Will it work with my game?</h2>
+        <p>Use ButterCap with offline games that allow the selected method and have no anti-cheat. Support depends on the renderer and how the game starts.</p>
+      </div>
+      <details>
+        <summary>Vulkan</summary>
+        <p>Launch the game through ButterCap with <strong>Live Vulkan</strong> to adjust its limit while it runs. <a href="https://github.com/soyjxck/buttercap/blob/main/docs/Usage.md#live-vulkan">Vulkan setup</a></p>
+      </details>
+      <details>
+        <summary>DirectDraw, Direct3D and OpenGL</summary>
+        <p>The runtime hook works with compatible 32-bit and 64-bit games using DirectDraw, Direct3D 8–12 or desktop OpenGL. For Direct3D 10–12, the managed DXGI proxy is another option. <a href="https://github.com/soyjxck/buttercap/blob/main/docs/Usage.md#advanced-game-options">Choose a method</a></p>
+      </details>
+      <details>
+        <summary>Godot and Unreal Engine</summary>
+        <p>Some Godot 4.2+ and Unreal Engine games accept a cap at startup. This mode has no live graph. Developers can integrate the <a href="https://github.com/soyjxck/buttercap/blob/main/docs/Godot.md">Godot extension</a> or the <a href="https://github.com/soyjxck/buttercap/blob/main/docs/Integration.md">native SDK</a> for live control.</p>
+      </details>
+      <details>
+        <summary>Installing or upgrading on Windows</summary>
+        <p>Extract the complete ZIP into a writable folder and open <strong>ButterCap.exe</strong>. Choose <strong>Game profiles → Orbit demo</strong> to try a cap before adding a game.</p>
+        <p>Coming from v0.5.0 or v0.6.0? Install this update manually. Follow the <a href="https://github.com/soyjxck/buttercap/blob/main/docs/Usage.md#updates">upgrade guide</a> to keep your profiles and settings.</p>
+      </details>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="#overview"><img src="assets/ButterCap-icon.png" width="32" height="32" alt="">ButterCap</a>
+    <nav aria-label="Footer">
+      <a href="https://github.com/soyjxck/buttercap/releases">Releases</a>
+      <a href="https://github.com/soyjxck/buttercap/blob/main/docs/Integration.md">SDK</a>
+      <a href="https://github.com/soyjxck/buttercap/issues">Issues</a>
+      <a href="https://github.com/soyjxck/buttercap">Source code</a>
+    </nav>
+  </footer>
+</body>
+</html>

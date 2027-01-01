@@ -1,0 +1,230 @@
+@font-face {
+  font-family: Inter;
+  src: url("assets/fonts/inter-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("assets/fonts/ibm-plex-mono-latin.woff2") format("woff2");
+  font-display: swap;
+}
+
+:root {
+  --paper: #fafaf8;
+  --ink: #10100f;
+  --butter: #ffcf27;
+  --line: #cfceca;
+  --gutter: clamp(20px, 5.6vw, 100px);
+  font: 450 100%/1.45 Inter, Arial, sans-serif;
+  font-optical-sizing: auto;
+  letter-spacing: -.02em;
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-font-smoothing: antialiased;
+}
+
+* { box-sizing: border-box }
+body, h1, h2, p, figure { margin: 0 }
+body { min-width: 280px }
+[hidden], .icons { display: none }
+img { display: block; max-width: 100%; height: auto }
+svg { display: block; width: 1em; height: 1em }
+a { color: inherit; text-decoration: none }
+button { font: inherit; letter-spacing: inherit; color: inherit; cursor: pointer }
+:focus-visible { outline: 3px solid #3366cc; outline-offset: 5px }
+::selection { background: var(--butter); color: var(--ink) }
+.skip { position: absolute; top: 8px; left: 8px; transform: translateY(-150%); background: var(--paper); padding: 12px; z-index: 2 }
+.skip:focus { transform: none }
+.wrap { width: min(100% - 2 * var(--gutter), 1380px); margin-inline: auto }
+.mono { font: 400 .9rem/1.5 "IBM Plex Mono", monospace; letter-spacing: -.025em }
+
+.masthead, footer, nav, .brand, .repo, .actions, .download, .text-link, .release, .release > *, .showcase figcaption, .showcase button, .trace-end, #trace figcaption {
+  display: flex;
+  align-items: center;
+}
+.masthead, footer, .trace-end, #trace figcaption { justify-content: space-between }
+.masthead {
+  min-height: clamp(66px, 4.8vw, 80px);
+  border-bottom: 1px solid #acaeaa;
+}
+.brand { gap: .45em; font-weight: 810; font-size: clamp(1.6rem, 2.12vw, 2.05rem); letter-spacing: -.035em }
+.brand img { width: 1.48em }
+nav { gap: clamp(20px, 3.3vw, 52px); font-size: clamp(.97rem, 1.27vw, 1.22rem); font-weight: 555; letter-spacing: -.03em }
+nav a { padding-block: 10px; text-underline-offset: .36em }
+nav a:hover, nav a[aria-current] { text-decoration: underline; text-decoration-thickness: .12em }
+nav a[aria-current] { font-weight: 690 }
+.repo { position: relative; gap: .4em; font-weight: 650; padding-left: clamp(22px, 2.6vw, 40px) }
+.repo::before { content: ""; position: absolute; left: 0; height: 1.4em; width: 1px; background: #92918b }
+.repo svg:first-child { font-size: 1.32em }
+.repo svg:last-child { font-size: .98em }
+
+.hero { text-align: center; padding-top: clamp(20px, 1.9vw, 34px); padding-bottom: clamp(56px, 6.5vw, 104px) }
+h1, h2 { text-wrap: balance }
+h1 {
+  font-size: clamp(4rem, 8.55vw, 8.6rem);
+  line-height: .99;
+  letter-spacing: -.033em;
+  font-weight: 810;
+  padding-right: .065em;
+}
+.hero > p { font-size: clamp(1.18rem, 2.12vw, 2.05rem); font-weight: 435; line-height: 1.22; letter-spacing: -.038em; color: #373733; margin: .34em auto 0; text-wrap: balance }
+.actions, .release, .showcase figcaption { justify-content: center }
+.actions { margin-top: clamp(20px, 1.8vw, 32px); gap: clamp(25px, 3.4vw, 54px); font-size: clamp(1rem, 1.36vw, 1.3rem) }
+.download {
+  display: inline-flex;
+  justify-content: center;
+  background: var(--butter);
+  border-radius: .54em;
+  padding: .78em 1.45em;
+  min-height: 48px;
+  font-weight: 745;
+  gap: .66em;
+  line-height: 1.2;
+  letter-spacing: -.025em;
+  box-shadow: inset 0 -1px 1px #97680029, inset 0 1px 0 #fff3;
+  transition: background .16s, transform .16s;
+}
+.download svg { font-size: 1.22em }
+.download:hover { background: #ffdb51; transform: translateY(-2px) }
+.download:active { transform: translateY(0) }
+.text-link {
+  display: inline-flex;
+  gap: .45em;
+  padding-block: 9px;
+  font-weight: 560;
+  letter-spacing: -.034em;
+  text-decoration: underline;
+  text-underline-offset: .26em;
+  text-decoration-thickness: .07em;
+}
+.text-link svg { transition: transform .2s }
+.text-link:hover svg { transform: translate(2px, -2px) }
+.release { margin-top: 1em; font-size: clamp(.8rem, 1.02vw, 1rem); letter-spacing: .005em }
+.release > * + *::before { content: "/"; color: #72716a; margin: 0 1.25em }
+.release a:hover { text-decoration: underline }
+.showcase { width: min(100%, clamp(770px, 65vw, 1010px)); margin: clamp(25px, 2.15vw, 36px) auto 0 }
+.screenshot {
+  display: block;
+  border-radius: clamp(7px, .86vw, 15px);
+  overflow: hidden;
+  outline: 1px solid #201c1133;
+  box-shadow: 0 20px 58px -20px #2c281942, 0 4px 14px #26221816;
+  cursor: zoom-in;
+}
+.screenshot img { width: 100% }
+.showcase figcaption { flex-wrap: wrap; gap: .25rem .8rem; margin-top: 24px }
+.showcase button {
+  padding: 9px 11px;
+  gap: 8px;
+  font-size: .94rem;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #585954;
+}
+.showcase button:hover { background: #ecece8 }
+.showcase button[aria-pressed=true] { color: var(--ink); font-weight: 660 }
+.showcase button::before { content: ""; width: 13px; height: 13px; background: var(--butter); border: 1px solid #12120f26; border-radius: 50% }
+.showcase button:nth-child(2)::before { background: #262624 }
+.showcase button:nth-child(3)::before { background: white }
+.showcase button[aria-pressed=true]::before { outline: 1px solid; outline-offset: 2px }
+
+.timing, .details { padding-block: clamp(60px, 6.6vw, 106px) }
+.timing { background: #151410; color: var(--paper) }
+.timing :focus-visible { outline-color: var(--butter) }
+.timing .eyebrow { color: var(--butter) }
+.eyebrow { text-transform: uppercase; letter-spacing: .05em; margin-bottom: 1.8em }
+.spread { display: grid; grid-template-columns: 1.2fr 1fr; gap: 6vw; margin-bottom: clamp(32px, 4vw, 66px) }
+h2 { font-size: clamp(2.8rem, 5.2vw, 5.2rem); font-weight: 720; letter-spacing: -.03em; line-height: 1.02 }
+.spread p { align-self: center; max-width: 45ch; color: #51524f; font-size: clamp(1.14rem, 1.55vw, 1.5rem); letter-spacing: -.028em }
+.timing .spread p { color: #d6d4cb }
+#trace figcaption { gap: 10px; flex-wrap: wrap; margin-bottom: 14px }
+.target { display: flex; align-items: center; gap: 10px; color: var(--butter) }
+.target::before { content: ""; width: 30px; border-top: 2px dashed }
+.plot { position: relative; width: 100%; height: clamp(160px, 16vw, 240px); border-block: 1px solid #ffffff38 }
+.plot svg, .plot input { width: 100%; height: 100% }
+.plot path { fill: none; vector-effect: non-scaling-stroke }
+.series { stroke: #fffef8; stroke-width: 1.45; stroke-linejoin: round }
+.guide { stroke: var(--butter); stroke-width: 1.5; stroke-dasharray: 6 5 }
+.plot input { position: absolute; inset: 0; padding: 0; margin: 0; cursor: crosshair; appearance: none; background: transparent }
+.plot input::-webkit-slider-thumb { appearance: none; width: 1px; height: 1px; opacity: 0 }
+.plot input::-moz-range-thumb { width: 1px; height: 1px; opacity: 0 }
+.marker { position: absolute; top: 0; bottom: 0; width: 1px; background: #ffdb6b8c; left: var(--x) }
+.marker::before { content: ""; position: absolute; width: 10px; height: 10px; border: 2px solid var(--ink); background: var(--butter); border-radius: 100%; top: var(--y); transform: translate(-50%, -50%) }
+.ticks { display: flex; justify-content: space-between; margin-top: 9px; color: #b7b5ac; font-size: .82rem }
+.trace-end { gap: 14px; margin-top: 24px; flex-wrap: wrap }
+.trace-end p { color: #c4c1b7 }
+.trace-end .text-link { flex: none }
+
+details { border-top: 1px solid var(--line) }
+details:last-child { border-bottom: 1px solid var(--line) }
+summary {
+  padding: 1.1em 0;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  cursor: pointer;
+  font-weight: 580;
+  letter-spacing: -.033em;
+  font-size: clamp(1.2rem, 1.65vw, 1.6rem);
+}
+summary::-webkit-details-marker { display: none }
+summary::after { content: "+"; font: 400 1.35em/1 Inter, sans-serif }
+details[open] summary::after { content: "−" }
+details p { color: #454541; line-height: 1.6; max-width: 74ch; font-size: 1.08rem; margin-bottom: 1em }
+details p:last-child { margin-bottom: 2em }
+details a { text-decoration: underline; text-underline-offset: .18em; color: var(--ink) }
+footer { padding-bottom: 42px; gap: 26px }
+footer .brand { font-size: 1.35rem }
+footer nav { gap: 24px; font-size: .98rem }
+
+@media (max-width: 980px) {
+  .spread { grid-template-columns: 1fr; gap: 20px }
+  .spread h2 { text-wrap: pretty }
+  .spread p { max-width: 56ch }
+}
+@media (max-width: 700px) {
+  .masthead { flex-wrap: wrap; padding-top: 14px }
+  .masthead nav { order: 2; width: 100%; justify-content: space-between; margin-top: 5px; font-size: .9rem; gap: 14px }
+  .masthead .repo { position: absolute; top: 13px; right: var(--gutter); font-size: .99rem; padding-left: 0 }
+  .repo::before { display: none }
+  .hero { padding-top: 33px }
+  h1 { font-size: clamp(2.9rem, 13.5vw, 5.25rem) }
+  .hero > p { font-size: 1.21rem; line-height: 1.32; margin-top: 12px; max-width: 24ch }
+  .showcase figcaption { margin-top: 18px; gap: 0 }
+  .showcase button { font-size: .85rem; padding: 10px }
+  .release { margin-top: 8px }
+  .release > * + *::before { margin: 0 .95em }
+  .actions { gap: 18px; flex-wrap: wrap }
+  .eyebrow { margin-bottom: 1.1em }
+  .mono { font-size: .78rem }
+  .ticks { font-size: .7rem }
+  .trace-end { margin-top: 18px; gap: 8px }
+  footer { flex-direction: column; align-items: flex-start }
+  footer nav { justify-content: space-between; width: 100%; gap: 10px; flex-wrap: wrap }
+}
+@media (max-width: 485px) {
+  .actions { flex-direction: column; gap: 6px }
+  .actions .text-link { font-size: .92rem }
+  .actions .download { width: min(100%, 310px) }
+  .showcase button { padding-inline: 8px }
+  .showcase button::before { width: 11px; height: 11px }
+  .showcase { margin-top: 22px }
+  .trace-end p { font-size: .94rem }
+  .plot { height: 132px }
+  h2 { font-size: 2.4rem }
+}
+@media (max-width: 355px) {
+  .brand { font-size: 1.36rem }
+  .masthead .repo { top: 10px; font-size: .9rem }
+  .masthead nav { gap: 8px; font-size: .83rem }
+  .actions .download { padding-inline: 12px }
+  .showcase button { padding-inline: 5px; font-size: .78rem }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important }
+}

@@ -12,7 +12,7 @@
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-e7b848?labelColor=302108)](Cargo.toml)
 [![MIT license](https://img.shields.io/github/license/soyjxck/buttercap?color=e7b848&labelColor=302108)](LICENSE)
 
-[**Download for Windows x64**](https://github.com/soyjxck/buttercap/releases/latest) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/buttercap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
+[**Download for Windows x64**](https://github.com/soyjxck/buttercap/releases/latest) &nbsp; · &nbsp; [Website](https://soyjxck.github.io/buttercap/) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/buttercap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
 
 <img src="docs/ButterCap.png" width="760" alt="ButterCap in Butter Yellow, showing the Orbit demo with a 117 FPS cap and an 8.55 ms frame-time target">
 
