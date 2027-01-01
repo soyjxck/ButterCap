@@ -14,12 +14,9 @@
 
 [**Download for Windows x64**](https://github.com/soyjxck/ButterCap/releases/latest) &nbsp; · &nbsp; [User guide](docs/Usage.md) &nbsp; · &nbsp; [Release history](https://github.com/soyjxck/ButterCap/releases) &nbsp; · &nbsp; [SDK](docs/Integration.md)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/ButterCapDark.png">
-  <img src="docs/ButterCap.png" width="760" alt="ButterCap showing ten seconds of frame times in the Orbit demo, with a 117 FPS cap and an 8.55 ms target">
-</picture>
+<img src="docs/ButterCap.png" width="760" alt="ButterCap in Butter Yellow, showing the Orbit demo with a 117 FPS cap and an 8.55 ms frame-time target">
 
-[Butter Yellow](docs/ButterCap.png) · [Dark](docs/ButterCapDark.png) · [Light](docs/ButterCapLight.png)
+[**Butter Yellow**](docs/ButterCap.png) · [Dark](docs/ButterCapDark.png) · [Light](docs/ButterCapLight.png)
 
 </div>
 
@@ -27,7 +24,7 @@ ButterCap is a portable frame limiter for Windows. Choose a preset or click the 
 
 It runs without RTSS, ReShade or .NET and leaves your graphics driver settings alone.
 
-Choose **Theme** to switch between **Butter Yellow**, [**Dark**](docs/ButterCapDark.png) and [**Light**](docs/ButterCapLight.png). The setting also applies to dialogs, the file browser, the tray menu and Orbit.
+Choose **Theme** to change the appearance of the dashboard, dialogs, file browser, tray menu and Orbit together.
 
 ## Try it with Orbit
 
