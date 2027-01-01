@@ -16,7 +16,7 @@ use windows_sys::Win32::{
 
 const REQUEST: u32 = 30_000;
 const SAMPLE_COUNT: usize = 60;
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub fn run(root: &Path, cases: &[String]) -> Result<()> {
@@ -62,16 +62,18 @@ pub fn run(root: &Path, cases: &[String]) -> Result<()> {
         Path::new(&cases[1]),
         working_directory,
         game_args,
+        None,
     )
 }
 
-fn run_case(
+pub(crate) fn run_case(
     host: &Host,
     folder: &Path,
     expected: FrameSource,
     path: &Path,
     working_directory: Option<&Path>,
     game_args: &[String],
+    expected_device: Option<u32>,
 ) -> Result<()> {
     let image = GameImage::inspect(path)
         .with_context(|| format!("Could not inspect {}", path.display()))?;
@@ -103,7 +105,7 @@ fn run_case(
         return Err(error).context("Could not load the runtime hook into the selected child");
     }
 
-    let measured = measure(host, &mut child, expected);
+    let measured = measure(host, &mut child, expected, expected_device);
     let closed = close(&mut child);
     if let Err(error) = measured {
         if let Ok(contents) = fs::read_to_string(&log) {
@@ -112,6 +114,11 @@ fn run_case(
         return Err(error);
     }
     closed?;
+    let status = child.wait()?;
+    ensure!(
+        status.success(),
+        "Game exited with {status} after reporting frames"
+    );
     let deadline = Instant::now() + CLOSE_TIMEOUT;
     while host
         .sessions()
@@ -128,7 +135,12 @@ fn run_case(
     Ok(())
 }
 
-fn measure(host: &Host, child: &mut Child, expected: FrameSource) -> Result<()> {
+fn measure(
+    host: &Host,
+    child: &mut Child,
+    expected: FrameSource,
+    expected_device: Option<u32>,
+) -> Result<()> {
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     let mut session_seen = false;
     let mut max_samples = 0;
@@ -149,6 +161,14 @@ fn measure(host: &Host, child: &mut Child, expected: FrameSource) -> Result<()> 
             if reading.applied && reading.receiving && reading.frames.samples.len() >= SAMPLE_COUNT
             {
                 let samples = &reading.frames.samples;
+                if let Some(version) = expected_device {
+                    let device = found.driver_status().map(|s| s.api);
+                    ensure!(
+                        device == Some(version),
+                        "Expected Direct3D {version} on the active DXGI swap chain, got {device:?}"
+                    );
+                    println!("  Swap chain reported Direct3D {version} over IPC");
+                }
                 ensure!(
                     reading.frames.fps <= 33.0,
                     "30 FPS cap exceeded: {:.3} FPS",

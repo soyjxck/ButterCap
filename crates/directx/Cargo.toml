@@ -13,7 +13,7 @@ name = "ButterCapDirectX"
 crate-type = ["cdylib"]
 
 [target.'cfg(windows)'.dependencies]
-buttercap-limiter = { path = "../limiter" }
+buttercap-limiter = { path = "../limiter", features = ["dxgi-status"] }
 buttercap-present = { path = "../present" }
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",

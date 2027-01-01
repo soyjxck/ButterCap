@@ -1,4 +1,5 @@
 //! Portable appearance preference, semantic colors and shared desktop controls.
+use crate::i18n::tr;
 use eframe::egui::{
     self, Align2, Color32 as Color, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2,
     Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2,
@@ -71,7 +72,7 @@ impl Theme {
             WidgetInfo::labeled(
                 WidgetType::ComboBox,
                 true,
-                format!("Theme, {}", self.name()),
+                format!("{}, {}", tr("Theme"), tr(self.name())),
             )
         });
         let p = ui.painter();
@@ -86,7 +87,7 @@ impl Theme {
         middle(p, center, "Theme", bold(13.5), c.text);
         icon(p, center + vec2(34., 0.), Glyph::Down, c.text);
         c.focus(p, &trigger, 9);
-        let trigger = trigger.on_hover_text(format!("Change theme  ·  {}", self.name()));
+        let trigger = trigger.on_hover_text(format!("{}  ·  {}", tr("Theme"), tr(self.name())));
         let mut choice = None;
         egui::Popup::menu(&trigger)
             .id(id)
@@ -98,7 +99,12 @@ impl Theme {
                     let selected = theme == self;
                     let (row, response) = ui.allocate_exact_size(vec2(198., 40.), Sense::click());
                     response.widget_info(|| {
-                        WidgetInfo::selected(WidgetType::RadioButton, true, selected, theme.name())
+                        WidgetInfo::selected(
+                            WidgetType::RadioButton,
+                            true,
+                            selected,
+                            tr(theme.name()),
+                        )
                     });
                     let p = ui.painter();
                     if response.hovered() || selected {
@@ -337,26 +343,19 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 pub fn words(p: &Painter, xy: Pos2, text: impl ToString, font: FontId, color: Color) -> Rect {
-    p.text(
-        xy,
-        Align2::LEFT_CENTER,
-        crate::i18n::tr(&text.to_string()),
-        font,
-        color,
-    )
+    p.text(xy, Align2::LEFT_CENTER, tr(&text.to_string()), font, color)
 }
 pub fn middle(p: &Painter, xy: Pos2, text: impl ToString, font: FontId, color: Color) {
     p.text(
         xy,
         Align2::CENTER_CENTER,
-        crate::i18n::tr(&text.to_string()),
+        tr(&text.to_string()),
         font,
         color,
     );
 }
 pub fn clipped(p: &Painter, bounds: Rect, label: &str, font: FontId, color: Color) -> bool {
-    let mut job =
-        egui::text::LayoutJob::simple_singleline(crate::i18n::tr(label).to_owned(), font, color);
+    let mut job = egui::text::LayoutJob::simple_singleline(tr(label).to_owned(), font, color);
     job.wrap.max_width = bounds.width().max(1.);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
@@ -586,7 +585,7 @@ impl Palette {
         enabled: bool,
     ) -> Response {
         let id = label;
-        let label = crate::i18n::tr(label);
+        let label = tr(label);
         let response = action(ui, id, bounds, enabled, || match kind {
             Kind::Choice(selected) => {
                 WidgetInfo::selected(WidgetType::SelectableLabel, enabled, selected, label)

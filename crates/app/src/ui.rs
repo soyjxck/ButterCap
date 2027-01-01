@@ -494,7 +494,7 @@ impl Desktop {
         let x = title.right() + 16.;
         line(&p, pos2(x, 180.), pos2(x, 196.), 1., c.edge);
         let msg = match (effective, profile.enabled) {
-            _ if model.detached() => "Detached  ·  Editing saved limit".into(),
+            _ if model.detached() => format!("{}  ·  {}", tr("Detached"), tr("Edit limit")),
             (_, true) if model.multiplier() > 1 => format!(
                 "{}×  ·  {} {}  ·  {:.2} ms",
                 model.multiplier(),
@@ -502,39 +502,53 @@ impl Desktop {
                 tr("base FPS"),
                 period_ms(effective)
             ),
-            _ if model.steam_waiting() => "Steam  ·  No live connection".into(),
+            _ if model.steam_waiting() => format!("Steam  ·  {}", tr("No connection")),
             _ if !model.mode().live() => "Applies at launch".into(),
             (0, _) => "No ButterCap limit".into(),
             (rate, true) if rate == profile.milli_fps => {
-                format!("{:.2} ms per frame", period_ms(rate))
+                format!("{:.2} {}", period_ms(rate), tr("ms per frame"))
             }
             (rate, _) => format!(
-                "App ceiling  ·  {} FPS  ·  {:.2} ms",
+                "{}  ·  {} FPS  ·  {:.2} ms",
+                tr("Ceiling"),
                 format_rate(rate),
                 period_ms(rate)
             ),
         };
+        let toggle_label = tr(if profile.enabled { "On" } else { "Off" });
+        let toggle_text = p.layout_no_wrap(
+            toggle_label.into(),
+            bold(14.),
+            if profile.enabled { c.text } else { c.secondary },
+        );
+        let toggle_width = (toggle_text.size().x + 68.).max(88.);
+        let toggle = rect(w - 42. - toggle_width, 166., toggle_width, 43.);
         clipped(
             &p,
-            rect(x + 15., 174., w - x - 152., 28.),
+            rect(x + 15., 174., toggle.left() - x - 22., 28.),
             &msg,
             body(13.5),
             c.secondary,
         );
 
-        let toggle = rect(w - 130., 166., 88., 43.);
         let response = ui
             .interact(toggle, ui.id().with("limit on"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| {
-            WidgetInfo::selected(WidgetType::Checkbox, true, profile.enabled, "Frame limit")
+            WidgetInfo::selected(
+                WidgetType::Checkbox,
+                true,
+                profile.enabled,
+                tr("Frame limit"),
+            )
         });
-        p.text(
-            pos2(w - 103., 188.),
-            Align2::RIGHT_CENTER,
-            tr(if profile.enabled { "On" } else { "Off" }),
-            bold(14.),
-            if profile.enabled { c.text } else { c.secondary },
+        p.galley(
+            pos2(
+                w - 103. - toggle_text.size().x,
+                188. - toggle_text.size().y / 2.,
+            ),
+            toggle_text,
+            c.text,
         );
         let track = rect(w - 93., 175., 46., 25.);
         p.rect(
@@ -568,7 +582,7 @@ impl Desktop {
         c.focus(&p, &response, 13);
         if response
             .on_hover_text(if model.mode().live() {
-                "Enable or release this profile’s limit"
+                tr("Toggle limit")
             } else {
                 "Save a request for the next launch. The running game is unchanged."
             })
@@ -709,7 +723,8 @@ impl Desktop {
                 true,
             )
             .on_hover_text(format!(
-                "Limit to {value} FPS  ·  {:.2} ms",
+                "{}  ·  {value} FPS  ·  {:.2} ms",
+                tr("Limit"),
                 period_ms(buttercap_ipc::base_rate(value * 1000, model.multiplier()))
             ))
             .clicked()
@@ -719,7 +734,7 @@ impl Desktop {
         }
     }
 
-    fn footer(&self, ui: &mut Ui, w: f32, h: f32) {
+    fn footer(&mut self, ui: &mut Ui, w: f32, h: f32) {
         let c = self.model.theme.palette();
         let model = &self.model;
         let p = ui.painter();
@@ -732,9 +747,11 @@ impl Desktop {
             }
         } else {
             format!(
-                "{} intervals  ·  {:.2} ms average wait",
+                "{} {}  ·  {:.2} ms {}",
                 model.frames.samples.len(),
-                model.frames.mean_wait_ms
+                tr("intervals"),
+                model.frames.mean_wait_ms,
+                tr("average wait")
             )
         };
         let right = p.text(
@@ -750,7 +767,7 @@ impl Desktop {
             } else if model.frozen() {
                 "Graph frozen  ·  The limiter keeps running."
             } else if model.detached() {
-                "Choose Attach to resume this game’s saved limit."
+                "Choose Attach to resume live control."
             } else if model.steam_waiting() {
                 "Steam reports this title running. Waiting for a ButterCap connection."
             } else if model.active.session.is_some() {
@@ -795,9 +812,25 @@ impl Desktop {
                 c.secondary
             },
         );
-        if elided || issue.is_some() {
-            ui.interact(left, ui.id().with("notification"), Sense::hover())
-                .on_hover_text(message);
+        if model.panel == Panel::Main && !Popup::is_any_open(ui.ctx()) {
+            let hint = format!("{}  ·  Ctrl+R", tr("Running games"));
+            let tooltip = if elided || issue.is_some() {
+                format!("{}\n{hint}", tr(message))
+            } else {
+                hint
+            };
+            if ui
+                .interact(
+                    rect(24., h - 40., w - 48., 32.),
+                    ui.id().with("notification"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(tooltip)
+                .double_clicked()
+            {
+                self.model.open_running();
+            }
         }
     }
 
@@ -814,7 +847,8 @@ impl Desktop {
             tray: settings.tray,
             topmost: settings.topmost,
             gamepad: settings.gamepad,
-            pad_actions: self.model.panel == Panel::Main && !editing,
+            pad_target: (settings.gamepad && self.model.panel == Panel::Main && !editing)
+                .then(|| Id::new((&self.model.active.path, self.model.active.id()))),
         };
         for action in self.shell.update(owner, ctx, options) {
             self.apply_action(action);

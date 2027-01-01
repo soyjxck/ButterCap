@@ -25,6 +25,7 @@ use std::{
     },
     time::Duration,
 };
+use windows::{Win32::Graphics::Dxgi::IDXGISwapChain, core::Interface};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HINSTANCE, HMODULE, HWND},
     System::{
@@ -141,6 +142,13 @@ macro_rules! hook_trace {
 
 mod directdraw;
 mod pacing;
+// Keep the SDK ABI and primary-swapchain rules identical to the optional
+// ReShade add-on. Only the add-on DLL exports AddonInit and AddonUninit.
+#[path = "../../addon/src/primary.rs"]
+mod primary;
+#[path = "../../addon/src/reshade.rs"]
+mod reshade;
+mod reshade_runtime;
 
 fn trace_first_api_frame(source: FrameSource) {
     #[cfg(feature = "runtime-diagnostics")]
@@ -401,7 +409,9 @@ unsafe extern "system" fn present_detour(this: *mut c_void, sync: u32, flags: u3
     // SAFETY: MinHook provided a trampoline with this exact IDXGISwapChain
     // method signature before enabling the detour.
     let original: PresentFn = unsafe { std::mem::transmute(original) };
-    on_present(Frame::Dxgi(flags), || unsafe {
+    // SAFETY: Present lends a live swap chain for this call.
+    let chain = unsafe { IDXGISwapChain::from_raw_borrowed(&this) };
+    pacing::on_present_with_chain(Frame::Dxgi(flags), chain, || unsafe {
         original(this, sync, flags)
     })
 }
@@ -419,7 +429,9 @@ unsafe extern "system" fn present1_detour(
     // SAFETY: MinHook provided a trampoline with this exact IDXGISwapChain1
     // method signature before enabling the detour.
     let original: Present1Fn = unsafe { std::mem::transmute(original) };
-    on_present(Frame::Dxgi(flags), || unsafe {
+    // SAFETY: IDXGISwapChain1 inherits IDXGISwapChain.
+    let chain = unsafe { IDXGISwapChain::from_raw_borrowed(&this) };
+    pacing::on_present_with_chain(Frame::Dxgi(flags), chain, || unsafe {
         original(this, sync, flags, parameters)
     })
 }
@@ -1079,6 +1091,15 @@ unsafe extern "system" fn install(module: *mut c_void) -> u32 {
     let source = unsafe { source_for_module(module) };
     hook_trace!("Install started module={module:p} source={source}");
     let _ = DXGI_SOURCE.set(source);
+
+    // ReShade may already own graphics dispatch. Never create competing
+    // probe devices in that case, including when registration is refused.
+    if source == FrameSource::DxgiInjection
+        && let Some(registered) = unsafe { reshade_runtime::connect(module) }
+    {
+        hook_trace!("ReShade API 21 runtime registered={registered}");
+        return u32::from(!registered);
+    }
 
     // Resolve every target before enabling any detours. Probing D3D9 may
     // internally present through DXGI, and probe frames must not claim the

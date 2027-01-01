@@ -1,4 +1,5 @@
 //! Keep the build, the checks and distribution reproducible with just Cargo.
+mod compatibility;
 mod desktop;
 mod engine;
 mod graphics;
@@ -11,11 +12,15 @@ mod runtime_game;
 mod sdk;
 
 use anyhow::{Context, Result, bail, ensure};
-use std::{env, path::Path, process::Command};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 const X64: &str = "x86_64-pc-windows-msvc";
 const X86: &str = "i686-pc-windows-msvc";
-const USAGE: &str = "cargo xtask [build | test | desktop | package | verify-build | verify-package | graphics [Direct3D11-64 OpenGL-32 Vulkan-64 ...] | runtime-demo | runtime-game <D3D9|OpenGL> <absolute-exe> [--cwd <absolute-dir>] [--args ...] | runtime-attach <absolute-exe> <pid> | engine [vulkan opengl d3d12 opengl-live d3d12-live] | engine-package | legacy [Direct3D11-64 ...]]";
+const USAGE: &str = "cargo xtask [build | test | desktop | package | verify-build | verify-package | graphics [Direct3D11-64 OpenGL-32 Vulkan-64 ...] | compatibility [Direct3D9-64 OpenGL-32 ...] | verify-compatibility [Direct3D9-64 OpenGL-32 ...] | runtime-demo | runtime-game <D3D9|OpenGL> <absolute-exe> [--cwd <absolute-dir>] [--args ...] | runtime-attach <absolute-exe> <pid> | engine [vulkan opengl d3d12 opengl-live d3d12-live] | engine-package | legacy [Direct3D11-64 ...]]";
 
 fn cargo(root: &Path, action: &str, target: &str, extra: &[&str]) -> Result<()> {
     let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
@@ -114,6 +119,23 @@ fn build(root: &Path) -> Result<()> {
     )
 }
 
+fn verification_build(root: &Path) -> Result<PathBuf> {
+    build(root)?;
+    let ticket = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    // A packaged fixture's absolute EXE path is checked against the name
+    // returned by Windows. Keep native separators throughout the path.
+    let dir = root
+        .join("artifacts")
+        .join("verification")
+        .join(format!("build-{ticket}"));
+    std::fs::create_dir_all(dir.parent().unwrap())?;
+    std::fs::create_dir(&dir)?;
+    package::archives(root, &dir)?;
+    Ok(dir)
+}
+
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut args = env::args().skip(1);
@@ -124,6 +146,8 @@ fn main() -> Result<()> {
         "graphics"
             | "graphics-only"
             | "legacy"
+            | "compatibility"
+            | "verify-compatibility"
             | "verify-build"
             | "verify-package"
             | "engine"
@@ -140,6 +164,15 @@ fn main() -> Result<()> {
             package::stage(root)?;
         }
         "desktop" => desktop::run(root)?,
+        "compatibility" | "verify-compatibility" => {
+            compatibility::validate(&cases)?;
+            let app = if mode == "verify-compatibility" {
+                portable::prepare(root, &verification_build(root)?)?
+            } else {
+                compatibility::stage(root)?
+            };
+            compatibility::run(root, &cases, &app)?;
+        }
         "engine" => {
             cargo(
                 root,
@@ -160,6 +193,7 @@ fn main() -> Result<()> {
             engine::run(root, &["opengl-live".into(), "d3d12-live".into()], true)?;
         }
         "test" => {
+            sdk::adapters(root)?;
             cargo(
                 root,
                 "test",
@@ -175,19 +209,7 @@ fn main() -> Result<()> {
             )?;
         }
         "verify-package" => portable::run(root, &cases, &root.join("artifacts"))?,
-        "verify-build" => {
-            build(root)?;
-            let ticket = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos();
-            let dir = root
-                .join("artifacts/verification")
-                .join(format!("build-{ticket}"));
-            std::fs::create_dir_all(dir.parent().unwrap())?;
-            std::fs::create_dir(&dir)?;
-            package::archives(root, &dir)?;
-            portable::run(root, &cases, &dir)?;
-        }
+        "verify-build" => portable::run(root, &cases, &verification_build(root)?)?,
         "runtime-game" => runtime_game::run(root, &cases)?,
         "runtime-demo" => runtime_demo::run(root)?,
         "runtime-attach" => runtime_attach::run(root, &cases)?,

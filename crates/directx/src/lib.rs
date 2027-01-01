@@ -4,7 +4,7 @@
 #![cfg(windows)]
 #![allow(non_snake_case)]
 
-use buttercap_limiter::presenter::{dxgi_may_wait, entries, pace};
+use buttercap_limiter::presenter::{dxgi_may_wait, entries, pace, pace_dxgi};
 use buttercap_present::{Data, DirectXApi, Handle};
 use windows::{
     Win32::{
@@ -65,7 +65,7 @@ unsafe extern "C" fn present(context: Handle, chain: Handle, sync: u32, flags: u
             return E_POINTER.0;
         };
         if dxgi_may_wait(flags) {
-            pace(context, 10..=12);
+            pace_dxgi(context, dxgi);
         }
         dxgi.Present(sync, DXGI_PRESENT(flags)).0
     }
@@ -88,7 +88,7 @@ unsafe extern "C" fn present1(
             return E_POINTER.0;
         };
         if dxgi_may_wait(flags) {
-            pace(context, 10..=12);
+            pace_dxgi(context, dxgi);
         }
         dxgi.Present1(sync, DXGI_PRESENT(flags), parameters.cast())
             .0

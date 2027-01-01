@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HWND, LPARAM},
@@ -21,8 +21,8 @@ use windows_sys::Win32::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     },
     UI::WindowsAndMessaging::{
-        EnumChildWindows, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsWindowVisible,
+        EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextLengthW,
+        GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
     },
 };
 
@@ -69,24 +69,41 @@ impl SteamStatus {
         let (refresh, wake) = mpsc::sync_channel(1);
         let redirects = Redirects::default();
         let rules = redirects.clone();
+        let status = Self {
+            games: vec![],
+            processes: vec![],
+            updates,
+            refresh,
+            ready: false,
+            redirects,
+            foreground: 0,
+        };
+        // Synthetic UI input must never be routed to a real foreground game.
+        // Tests drive foreground changes explicitly and still use real IPC
+        // sessions for the renderers they launch in disposable directories.
+        if cfg!(test)
+            || (cfg!(feature = "verification")
+                && std::env::args_os().nth(1).as_deref() == Some("--verify".as_ref()))
+        {
+            return status;
+        }
         let _ = thread::Builder::new()
             .name("Running games".into())
             .spawn(move || {
                 let mut catalog = steam::Catalog::default();
                 let mut layouts = HashMap::new();
-                loop {
+                'scan: loop {
                     let mappings = rules.lock().unwrap().clone();
                     let mut foreground = 0;
                     // SAFETY: Windows writes just the process ID into a valid local.
-                    unsafe {
-                        GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground);
-                    }
-                    let mut processes = visible_processes(&mappings, &mut foreground);
+                    let window = unsafe { GetForegroundWindow() };
+                    unsafe { GetWindowThreadProcessId(window, &mut foreground) };
+                    let mut processes = visible_processes(&mappings, &mut foreground, window);
                     // Keep the file probes off the UI thread and only perform
                     // them once while the corresponding window is open.
                     layouts.retain(|path, _| processes.iter().any(|p| p.path == *path));
                     for app in processes.iter_mut().filter(|p| p.readable) {
-                        app.game_layout = *layouts
+                        app.game_layout |= *layouts
                             .entry(app.path.clone())
                             .or_insert_with(|| game_layout(&app.path));
                     }
@@ -100,22 +117,23 @@ impl SteamStatus {
                     {
                         break;
                     }
-                    if let Err(mpsc::RecvTimeoutError::Disconnected) =
-                        wake.recv_timeout(Duration::from_secs(2))
-                    {
-                        break;
+                    // Track focus promptly while keeping expensive process,
+                    // file and store queries off the fast polling path.
+                    let start = Instant::now();
+                    while start.elapsed() < Duration::from_secs(2) {
+                        match wake.recv_timeout(Duration::from_millis(150)) {
+                            Ok(()) => break,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break 'scan,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                        // SAFETY: Only compare this borrowed handle, never dereference it.
+                        if unsafe { GetForegroundWindow() } != window {
+                            break;
+                        }
                     }
                 }
             });
-        Self {
-            games: vec![],
-            processes: vec![],
-            updates,
-            refresh,
-            ready: false,
-            redirects,
-            foreground: 0,
-        }
+        status
     }
 
     pub fn update(&mut self) {
@@ -129,6 +147,7 @@ impl SteamStatus {
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.games.clear();
                 self.processes.clear();
+                self.foreground = 0;
                 self.ready = true;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -311,7 +330,18 @@ unsafe extern "system" fn collect_child(hwnd: HWND, data: LPARAM) -> i32 {
     1
 }
 
-fn visible_processes(mappings: &[(PathBuf, PathBuf)], foreground: &mut u32) -> Vec<Process> {
+fn engine_window(class: &str) -> bool {
+    matches!(
+        class,
+        "UnityWndClass" | "UnrealWindow" | "Valve001" | "CryENGINE" | "Godot"
+    )
+}
+
+fn visible_processes(
+    mappings: &[(PathBuf, PathBuf)],
+    foreground: &mut u32,
+    focused_window: HWND,
+) -> Vec<Process> {
     let mut windows = Vec::<(u32, String, HWND)>::new();
     // SAFETY: The callback writes only to this Vec for the duration of the call.
     unsafe {
@@ -320,7 +350,6 @@ fn visible_processes(mappings: &[(PathBuf, PathBuf)], foreground: &mut u32) -> V
     let mut processes = Vec::new();
     // ApplicationFrameHost can own several unrelated app windows. Resolve
     // the content of each one, with its focused window first.
-    let focused_window = unsafe { GetForegroundWindow() };
     windows.sort_by_key(|(_, _, hwnd)| *hwnd != focused_window);
     for (pid, title, hwnd) in windows {
         if processes.iter().any(|p: &Process| p.pid == pid) {
@@ -329,6 +358,10 @@ fn visible_processes(mappings: &[(PathBuf, PathBuf)], foreground: &mut u32) -> V
         let Some(mut app) = describe(pid, title) else {
             continue;
         };
+        let mut class = [0u16; 256];
+        // SAFETY: Windows writes at most the provided number of UTF-16 units.
+        let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+        app.game_layout = engine_window(&String::from_utf16_lossy(&class[..length as usize]));
         if app
             .path
             .file_name()
@@ -420,7 +453,13 @@ fn redirect(apps: &mut Vec<Process>, mappings: &[(PathBuf, PathBuf)], foreground
         let Some((i, game)) = matches.next() else {
             continue;
         };
-        if matches.next().is_some() {
+        // A renderer that is also an active launcher is ambiguous, including
+        // circular A -> B -> A mappings. Keep both rows available.
+        if matches.next().is_some()
+            || mappings.iter().any(|(from, to)| {
+                same_path(from, &game.path) && apps.iter().any(|p| same_path(&p.path, to))
+            })
+        {
             continue;
         }
         if *foreground == launcher.pid {
@@ -439,6 +478,24 @@ fn redirect(apps: &mut Vec<Process>, mappings: &[(PathBuf, PathBuf)], foreground
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn synthetic_dashboard_has_no_live_discovery_worker() {
+        let mut status = SteamStatus::new();
+        status.update();
+        assert!(status.ready);
+        assert!(status.processes.is_empty() && status.games.is_empty());
+        assert_eq!(status.foreground, 0);
+        assert!(status.refresh.try_send(()).is_err());
+    }
+    #[test]
+    fn engine_window_matches_only_known_classes() {
+        for class in ["UnityWndClass", "UnrealWindow", "Godot", "Valve001"] {
+            assert!(engine_window(class));
+        }
+        for class in ["", "UnityWndClassHelper", "Chrome_WidgetWin_1", "SDL_app"] {
+            assert!(!engine_window(class));
+        }
+    }
     #[test]
     fn installed_game_layouts_suggest_renderers_and_skip_helpers() {
         let fixture =
@@ -487,6 +544,11 @@ mod tests {
         redirect(&mut apps, &pairs, &mut pid);
         assert_eq!(pid, 1);
         apps.pop();
+        let cycle = vec![pairs[0].clone(), (pairs[0].1.clone(), pairs[0].0.clone())];
+        redirect(&mut apps, &cycle, &mut pid);
+        assert_eq!(pid, 1);
+        assert_eq!(apps.len(), 3);
+        assert!(apps.iter().all(|p| !p.redirected));
         redirect(&mut apps, &pairs, &mut pid);
         assert_eq!(pid, 3);
         assert!(apps.iter().all(|p| p.pid != 1));

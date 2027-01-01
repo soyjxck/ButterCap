@@ -405,6 +405,21 @@ pub(crate) fn measure_with_startup(
         after.mean_wait_ms == 0.0 && after.fps > 31.0,
         "Disabling the limit did not release the renderer"
     );
+    // These fixtures lend real swap chains to the DLL via Present1 (11) and
+    // Present (12), or through the matching ReShade add-on callback.
+    let expected_api = match session.source {
+        FrameSource::Direct3D11Dll | FrameSource::Direct3D11 => Some(11),
+        FrameSource::Direct3D12Dll | FrameSource::Direct3D12 => Some(12),
+        _ => None,
+    };
+    if let Some(version) = expected_api {
+        let reported = session.driver_status().map(|status| status.api);
+        ensure!(
+            reported == Some(version),
+            "{api} expected Direct3D {version} from the swap chain over IPC, got {reported:?}"
+        );
+        println!("  Swap chain reported Direct3D {version} over IPC");
+    }
     Ok(())
 }
 

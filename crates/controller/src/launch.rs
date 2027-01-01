@@ -134,6 +134,9 @@ impl GameImage {
     pub fn bits(&self) -> u8 {
         self.bits
     }
+    pub fn is_running(&self) -> io::Result<bool> {
+        proxy::process_running(self)
+    }
 
     pub fn dxgi_proxy_state(&self, folder: &Path) -> io::Result<proxy::DxgiProxyState> {
         proxy::state(self, folder)
@@ -177,8 +180,7 @@ impl GameImage {
         Ok(dir)
     }
 
-    /// Return a command without running it. The UI calls spawn only in response
-    /// to the user's explicit Launch game click in the selected EXE's panel.
+    /// Prepare a launch requested with Launch game or a saved game shortcut.
     pub fn command(&self, folder: &Path, mode: LaunchMode, request: u32) -> io::Result<Command> {
         if Self::inspect(&self.path)?.bits != self.bits {
             return Err(io::Error::other("The game changed. Select its EXE again."));

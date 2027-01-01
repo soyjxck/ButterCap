@@ -17,11 +17,12 @@ crate-type = ["cdylib"]
 
 [target.'cfg(windows)'.dependencies]
 buttercap-ipc = { path = "../ipc" }
-buttercap-limiter = { path = "../limiter" }
+buttercap-limiter = { path = "../limiter", features = ["dxgi-status"] }
 minhook = "0.9.0"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectDraw",
+    "Win32_Graphics_Dxgi",
 ] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",

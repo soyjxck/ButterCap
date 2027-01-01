@@ -1,5 +1,5 @@
 use crate::{
-    FrameSource, Interval,
+    DriverStatus, FrameSource, Interval,
     protocol::{self, BUFFER, COMMAND},
     queue::{self, Receiver, Sender},
     windows::{Endpoint, Event, Pipe},
@@ -68,6 +68,13 @@ impl Client {
     pub fn set_frame_multiplier(&self, multiplier: u32) {
         self.multiplier
             .store(if multiplier <= 8 { multiplier } else { 0 }, Relaxed);
+    }
+
+    /// Graphics clients publish the API and flags together, even if only
+    /// the API is known. Clear the observation when a renderer goes away.
+    pub fn set_driver_status(&self, status: Option<DriverStatus>) {
+        self.multiplier
+            .store(status.map_or(0, DriverStatus::pack), Relaxed);
     }
 
     /// Sample the rate and local connection generation in one atomic read.

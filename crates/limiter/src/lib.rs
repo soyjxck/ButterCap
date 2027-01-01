@@ -1,6 +1,8 @@
 //! A frame deadline scheduler shared by the Rust SDK, the C ABI and the
 //! in-game add-on. Rates are expressed in thousandths of one frame per second.
 
+#[cfg(all(windows, feature = "dxgi-status"))]
+pub mod generation;
 #[cfg(windows)]
 pub mod godot;
 #[cfg(windows)]
@@ -24,6 +26,8 @@ use {
 #[cfg(windows)]
 pub struct Limiter {
     client: Client,
+    #[cfg(feature = "dxgi-status")]
+    monitor: generation::Monitor,
     timer: Timer,
     schedule: Schedule,
     ceiling: u32,
@@ -59,11 +63,60 @@ impl Limiter {
         let timer = Timer::new()?;
         Ok(Self {
             client: Client::new(ceiling, source)?,
+            #[cfg(feature = "dxgi-status")]
+            monitor: generation::Monitor::default(),
             schedule: Schedule::new(timer.frequency()),
             timer,
             ceiling,
             previous: None,
         })
+    }
+
+    /// Record the renderer identity even when vendor telemetry is unavailable.
+    #[cfg(feature = "dxgi-status")]
+    pub fn observe_swapchain(&mut self, chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain) {
+        use windows::core::Interface;
+        if self.client.command().is_none() {
+            return;
+        }
+        // SAFETY: The caller lends the typed swap chain for this observation.
+        let reading = unsafe { self.monitor.observe_swapchain(chain.as_raw()) };
+        self.publish_driver(reading);
+    }
+
+    /// A host can identify its renderer without lending a native device.
+    pub fn report_renderer(&self, api: u32) {
+        self.client
+            .set_driver_status(Some(buttercap_ipc::DriverStatus {
+                api,
+                ..Default::default()
+            }));
+    }
+
+    /// Observe a renderer whose graphics API was identified by the host.
+    ///
+    /// # Safety
+    /// Supply a borrowed ID3D11Device (11) or ID3D12Device (12), or null.
+    #[cfg(feature = "dxgi-status")]
+    pub unsafe fn observe_device(&mut self, api: u32, device: *mut core::ffi::c_void) {
+        if self.client.command().is_none() || !matches!(api, 11 | 12) {
+            return;
+        }
+        // SAFETY: The caller lends the device for this observation.
+        let status = unsafe { self.monitor.observe(device) };
+        self.publish_driver(Some((api, status)));
+    }
+
+    #[cfg(feature = "dxgi-status")]
+    fn publish_driver(&self, reading: Option<(u32, Option<generation::Status>)>) {
+        self.client
+            .set_driver_status(reading.map(|(api, status)| buttercap_ipc::DriverStatus {
+                api,
+                multiplier: status.map_or(0, |s| s.multiplier),
+                dynamic: status.is_some_and(|s| s.dynamic),
+                low_latency: status.is_some_and(|s| s.low_latency),
+                game_sleep: status.is_some_and(|s| s.game_sleep),
+            }));
     }
 
     /// Wait until the next release and return the effective cap, or zero.
@@ -148,6 +201,10 @@ impl Limiter {
 
     /// Discard the old deadline and interval across pauses and resizes.
     pub fn reset(&mut self) {
+        #[cfg(feature = "dxgi-status")]
+        if self.monitor.forget_sample() {
+            self.client.set_driver_status(None);
+        }
         self.schedule.reset();
         self.previous = None;
     }

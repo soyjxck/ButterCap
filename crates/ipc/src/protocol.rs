@@ -1,4 +1,4 @@
-use crate::{FrameSource, Interval, queue::Receiver};
+use crate::{DriverStatus, FrameSource, Interval, queue::Receiver};
 use std::io::{self, ErrorKind};
 
 pub(crate) const CAPACITY: usize = 512;
@@ -10,6 +10,46 @@ const SDK: u32 = u32::from_le_bytes(*b"FPP2");
 const SDK_FRAME_GENERATION: u32 = u32::from_le_bytes(*b"FPF2");
 const ADDON: u32 = u32::from_le_bytes(*b"FPA2");
 const GRAPHICS: u32 = u32::from_le_bytes(*b"FPG2");
+const DX11: u32 = u32::from_le_bytes(*b"FP11");
+const DX12: u32 = u32::from_le_bytes(*b"FP12");
+
+impl DriverStatus {
+    // A single atomic publication prevents mixed API and multiplier updates.
+    // SDK reports occupy 0..=8, which never has a renderer identifier.
+    pub(crate) fn pack(self) -> u32 {
+        if !matches!(self.api, 11 | 12) || self.multiplier > 8 {
+            return 0;
+        }
+        (self.api << 8)
+            | (self.multiplier << 3)
+            | (u32::from(self.dynamic) << 2)
+            | (u32::from(self.low_latency) << 1)
+            | u32::from(self.game_sleep)
+    }
+
+    fn unpack(value: u32, source: FrameSource) -> Option<Self> {
+        use FrameSource::*;
+        let api = value >> 8;
+        let multiplier = (value >> 3) & 15;
+        if multiplier > 8
+            || !matches!(
+                (api, source),
+                (11, Direct3D11 | Direct3D11Dll)
+                    | (12, Direct3D12 | Direct3D12Dll)
+                    | (11 | 12, DxgiInjection | DxgiProxy)
+            )
+        {
+            return None;
+        }
+        Some(Self {
+            api,
+            multiplier,
+            dynamic: value & 4 != 0,
+            low_latency: value & 2 != 0,
+            game_sleep: value & 1 != 0,
+        })
+    }
+}
 
 pub(crate) fn valid(rate: u32) -> bool {
     rate == 0 || (10_000..=1_000_000).contains(&rate)
@@ -45,6 +85,7 @@ pub(crate) struct Report {
     pub(crate) source: FrameSource,
     pub(crate) ceiling: u32,
     pub(crate) multiplier: u32,
+    pub(crate) driver: Option<DriverStatus>,
     pub(crate) acknowledged: u32,
     pub(crate) count: usize,
     pub(crate) dropped: u32,
@@ -58,7 +99,13 @@ pub(crate) fn prepare(
     multiplier: u32,
     (acknowledged, generation): (u32, u32),
 ) -> usize {
-    let (tag, field) = if let Some(api) = source.graphics_api() {
+    let (tag, field) = if let Some(status) = DriverStatus::unpack(multiplier, source) {
+        // 5 bits for the source, 7 for the observation, 20 for milli-FPS.
+        (
+            if status.api == 11 { DX11 } else { DX12 },
+            ((source as u32) << 27) | ((multiplier & 127) << 20) | ceiling,
+        )
+    } else if let Some(api) = source.graphics_api() {
         // The maximum ceiling fits in 20 bits. The top byte carries the API.
         (GRAPHICS, (api << 24) | ceiling)
     } else if source == FrameSource::Sdk && (1..=8).contains(&multiplier) {
@@ -94,7 +141,24 @@ impl Report {
     pub(crate) fn decode(header: &[u8; HEADER], expected: u32) -> io::Result<Self> {
         let field = read(header, 4);
         let mut multiplier = 0;
+        let mut driver = None;
         let (source, ceiling) = match read(header, 0) {
+            tag @ (DX11 | DX12) if valid(field & 0x000f_ffff) => {
+                let api = if tag == DX11 { 11 } else { 12 };
+                let ceiling = field & 0x000f_ffff;
+                let source = match field >> 27 {
+                    11 if ceiling == 0 => FrameSource::Direct3D11,
+                    12 if ceiling == 0 => FrameSource::Direct3D12,
+                    21 => FrameSource::Direct3D11Dll,
+                    22 => FrameSource::Direct3D12Dll,
+                    26 if ceiling == 0 => FrameSource::DxgiProxy,
+                    27 if ceiling == 0 => FrameSource::DxgiInjection,
+                    _ => return Err(ErrorKind::InvalidData.into()),
+                };
+                let value = (api << 8) | ((field >> 20) & 127);
+                driver = Some(DriverStatus::unpack(value, source).ok_or(ErrorKind::InvalidData)?);
+                (source, ceiling)
+            }
             SDK if valid(field) => (FrameSource::Sdk, field),
             SDK_FRAME_GENERATION
                 if valid(field & 0x00ff_ffff) && (1..=8).contains(&(field >> 24)) =>
@@ -138,6 +202,7 @@ impl Report {
             source,
             ceiling,
             multiplier,
+            driver,
             acknowledged,
             count,
             dropped: read(header, 16),
@@ -174,6 +239,77 @@ impl Report {
 mod tests {
     use super::*;
     use crate::queue;
+
+    #[test]
+    fn driver_packets_preserve_identity_rates_and_flags() {
+        let (_, mut rx) = queue::channel();
+        let mut packet = [0; BUFFER];
+        for api in [11, 12] {
+            for source in [
+                FrameSource::DxgiProxy,
+                FrameSource::DxgiInjection,
+                FrameSource::graphics_dll(api).unwrap(),
+                if api == 11 {
+                    FrameSource::Direct3D11
+                } else {
+                    FrameSource::Direct3D12
+                },
+            ] {
+                let ceiling = if source.graphics_api().is_some() {
+                    1_000_000
+                } else {
+                    0
+                };
+                for multiplier in 0..=8 {
+                    let driver = DriverStatus {
+                        api,
+                        multiplier,
+                        dynamic: multiplier >= 3,
+                        low_latency: true,
+                        game_sleep: multiplier == 2,
+                    };
+                    prepare(
+                        &mut packet,
+                        &mut rx,
+                        source,
+                        ceiling,
+                        driver.pack(),
+                        (60_000, 1),
+                    );
+                    let report =
+                        Report::decode(packet[..HEADER].try_into().unwrap(), 60_000).unwrap();
+                    assert_eq!(
+                        (
+                            report.source,
+                            report.ceiling,
+                            report.driver,
+                            report.multiplier
+                        ),
+                        (source, ceiling, Some(driver), 0)
+                    );
+                }
+            }
+        }
+        let mut header = [0; HEADER];
+        write(&mut header, 0, DX11);
+        for (source, multiplier, ceiling) in [
+            (0, 2, 0),
+            (10, 1, 0),
+            (12, 0, 0),
+            (22, 3, 0),
+            (21, 9, 0),
+            (21, 1, 1),
+            (21, 2, 1_000_001),
+            (26, 2, 10_000),
+        ] {
+            write(
+                &mut header,
+                4,
+                (source << 27) | (multiplier << 23) | ceiling,
+            );
+            assert!(Report::decode(&header, 0).is_err());
+        }
+    }
 
     #[test]
     fn only_report_overflows_for_the_acknowledged_command() {

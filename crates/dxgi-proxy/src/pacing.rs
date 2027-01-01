@@ -9,6 +9,7 @@ use std::{
     sync::{Mutex, OnceLock, atomic::Ordering},
     time::{Duration, Instant},
 };
+use windows::Win32::Graphics::Dxgi::IDXGISwapChain;
 
 #[derive(Clone, Copy)]
 pub(super) enum Frame {
@@ -70,39 +71,95 @@ impl D3d8Clock {
     }
 }
 
+#[derive(Default)]
+struct SourceClock {
+    active: Option<(FrameSource, Instant)>,
+    pending_dxgi: bool,
+}
+
+impl SourceClock {
+    // A driver can present through DXGI on a different thread from the
+    // application's SwapBuffers/Present. The thread-local nesting guard
+    // cannot see these calls. Let an explicit API take precedence and wait
+    // for a second DXGI callback before opening a runtime DXGI session.
+    fn accepts(&mut self, source: FrameSource, now: Instant) -> bool {
+        if let Some((active, last)) = self.active {
+            if source == active {
+                self.active = Some((source, now));
+                self.pending_dxgi = false;
+                return true;
+            }
+            if active != FrameSource::DxgiInjection
+                && now.duration_since(last) < Duration::from_secs(1)
+            {
+                return false;
+            }
+        }
+        if source == FrameSource::DxgiInjection && !self.pending_dxgi {
+            self.pending_dxgi = true;
+            return false;
+        }
+        self.pending_dxgi = false;
+        self.active = Some((source, now));
+        true
+    }
+}
+
+#[derive(Default)]
 struct Pacing {
-    limiter: Limiter,
+    clock: SourceClock,
+    limiter: Option<Limiter>,
     d3d8: D3d8Clock,
 }
 
-fn wait_for(frame: Frame, source: FrameSource) {
-    static PACING: OnceLock<Mutex<Option<Pacing>>> = OnceLock::new();
-    let lock = PACING.get_or_init(|| {
-        let pacing = match Limiter::for_addon(source) {
-            Ok(limiter) => {
-                hook_trace!("Limiter initialized for {source}");
-                Some(Pacing {
-                    limiter,
-                    d3d8: D3d8Clock::default(),
-                })
-            }
-            Err(_error) => {
-                hook_trace!("Limiter initialization failed for {source}: {_error}");
-                None
-            }
-        };
-        Mutex::new(pacing)
-    });
+fn wait_for(frame: Frame, source: FrameSource, chain: Option<&IDXGISwapChain>) {
+    static PACING: OnceLock<Mutex<Pacing>> = OnceLock::new();
+    let lock = PACING.get_or_init(Mutex::default);
     // Do not hold a second render thread behind an active wait.
-    if let Ok(mut guard) = lock.try_lock()
-        && let Some(pacing) = guard.as_mut()
-        && (source != FrameSource::D3d8Injection || pacing.d3d8.should_pace(frame, Instant::now()))
+    let Ok(mut pacing) = lock.try_lock() else {
+        return;
+    };
+    let now = Instant::now();
+    let previous = pacing.clock.active.map(|(api, _)| api);
+    if !pacing.clock.accepts(source, now) {
+        return;
+    }
+    if previous != Some(source) {
+        // The pipe source is fixed when a limiter is constructed. Close the
+        // old session first so a renderer switch also changes its telemetry.
+        pacing.limiter = None;
+        pacing.d3d8 = D3d8Clock::default();
+        let limiter = Limiter::for_addon(source);
+        #[cfg(feature = "runtime-diagnostics")]
+        match &limiter {
+            Ok(_) => {
+                hook_trace!("Limiter initialized for {source}");
+            }
+            Err(error) => {
+                hook_trace!("Limiter initialization failed for {source}: {error}");
+            }
+        }
+        pacing.limiter = limiter.ok();
+    }
+    if pacing.d3d8.should_pace(frame, now)
+        && let Some(limiter) = &mut pacing.limiter
     {
-        pacing.limiter.wait();
+        if let Some(chain) = chain {
+            limiter.observe_swapchain(chain);
+        }
+        limiter.wait();
     }
 }
 
 pub(super) fn on_present(frame: Frame, original: impl FnOnce() -> i32) -> i32 {
+    on_present_with_chain(frame, None, original)
+}
+
+pub(super) fn on_present_with_chain(
+    frame: Frame,
+    chain: Option<&IDXGISwapChain>,
+    original: impl FnOnce() -> i32,
+) -> i32 {
     thread_local! {
         static IN_PRESENT: Cell<bool> = const { Cell::new(false) };
     }
@@ -115,7 +172,7 @@ pub(super) fn on_present(frame: Frame, original: impl FnOnce() -> i32) -> i32 {
         if HOOKS_READY.load(Ordering::Acquire)
             && let Some(source) = frame.source()
         {
-            wait_for(frame, source);
+            wait_for(frame, source, chain);
         }
         let result = original();
         active.set(false);
@@ -136,6 +193,43 @@ mod tests {
         assert!(D3d9(0x1 | 0x2).source().is_none());
         assert!(D3d9(0x2).source().is_some());
         assert!(D3d9(0).source().is_some());
+    }
+
+    #[test]
+    fn driver_dxgi_calls_do_not_claim_or_double_count_native_frames() {
+        use FrameSource::*;
+        for api in [
+            OpenGlInjection,
+            D3d9Injection,
+            D3d8Injection,
+            DirectDrawInjection,
+        ] {
+            let mut clock = SourceClock::default();
+            let mut now = Instant::now();
+            for _ in 0..120 {
+                assert!(!clock.accepts(DxgiInjection, now));
+                assert!(clock.accepts(api, now));
+                assert!(!clock.accepts(DxgiInjection, now));
+                now += Duration::from_millis(33);
+            }
+            assert_eq!(clock.active.map(|(api, _)| api), Some(api));
+        }
+    }
+
+    #[test]
+    fn runtime_dxgi_yields_to_the_application_and_recovers_after_a_switch() {
+        use FrameSource::*;
+        let mut clock = SourceClock::default();
+        let now = Instant::now();
+        assert!(!clock.accepts(DxgiInjection, now));
+        assert!(clock.accepts(DxgiInjection, now));
+        assert!(clock.accepts(OpenGlInjection, now));
+        assert!(!clock.accepts(D3d9Injection, now));
+        assert!(!clock.accepts(DxgiInjection, now));
+        let later = now + Duration::from_secs(1);
+        assert!(!clock.accepts(DxgiInjection, later));
+        assert!(clock.accepts(DxgiInjection, later));
+        assert!(SourceClock::default().accepts(DxgiProxy, now));
     }
 
     #[test]

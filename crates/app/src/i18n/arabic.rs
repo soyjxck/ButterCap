@@ -53,6 +53,14 @@ pub(super) fn display(logical: &str) -> String {
     if logical.is_ascii() {
         return logical.to_owned();
     }
+    // Keep explicitly wrapped help paragraphs in top-to-bottom order.
+    if logical.contains('\n') {
+        return logical
+            .split('\n')
+            .map(display)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     let mut input = logical.chars().peekable();
     let mut glyphs = Vec::new();
     let mut joined = false;
@@ -76,10 +84,11 @@ pub(super) fn display(logical: &str) -> String {
 
     // Reverse each embedded Latin or numeric run before reversing the whole
     // line. Keep surrounding punctuation and spaces in the Arabic direction.
-    for run in glyphs.split_mut(|glyph| !glyph.is_ascii()) {
+    for run in glyphs.split_mut(|glyph| !glyph.is_ascii() && *glyph != '×') {
         if let (Some(start), Some(end)) = (
             run.iter().position(char::is_ascii_alphanumeric),
-            run.iter().rposition(char::is_ascii_alphanumeric),
+            run.iter()
+                .rposition(|c| c.is_ascii_alphanumeric() || *c == '×'),
         ) {
             run[start..=end].reverse();
         }
@@ -106,6 +115,10 @@ mod tests {
     #[test]
     fn keeps_embedded_words_and_digits_readable() {
         assert_eq!(display("Settings"), "Settings");
+        assert_eq!(
+            display("اختر 2×\nملف NVIDIA"),
+            format!("2× {}\nNVIDIA {}", display("اختر"), display("ملف"))
+        );
         assert_eq!(
             display("لوحة ButterCap"),
             format!("ButterCap {}", display("لوحة"))

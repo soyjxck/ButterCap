@@ -13,6 +13,10 @@ path = "src/graphics.rs"
 name = "vulkan_test"
 path = "src/vulkan.rs"
 
+[[bin]]
+name = "directdraw_test"
+path = "src/directdraw.rs"
+
 [dependencies]
 buttercap-present = { path = "../present", features = ["load"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
@@ -23,6 +27,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Direct3D10",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_DirectDraw",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_OpenGL",

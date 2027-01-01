@@ -78,6 +78,20 @@ pub unsafe fn pace(handle: Handle, expected: std::ops::RangeInclusive<u32>) -> u
     state.last
 }
 
+/// # Safety
+/// The context must be null or exclusively borrowed from this DLL.
+#[cfg(feature = "dxgi-status")]
+pub unsafe fn pace_dxgi(handle: Handle, chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain) {
+    // SAFETY: The caller guarantees exclusive access before presentation.
+    if let Some(state) = unsafe { handle.cast::<Context>().as_mut() }
+        && matches!(state.api, 11 | 12)
+    {
+        state.limiter.observe_swapchain(chain);
+    }
+    // SAFETY: Same exclusive context, after releasing the borrow above.
+    unsafe { pace(handle, 10..=12) };
+}
+
 pub const fn entries<const GL: bool>(bytes: usize) -> Frames {
     Frames {
         table_bytes: bytes as u32,

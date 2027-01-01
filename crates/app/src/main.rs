@@ -8,6 +8,8 @@ mod platform;
 mod running;
 mod settings;
 mod shell;
+mod shortcut;
+mod smooth_motion;
 mod state;
 mod steam;
 mod theme;
@@ -22,12 +24,12 @@ use std::sync::Arc;
 const ICON: &[u8] = include_bytes!("../../../assets/ButterCap.ico");
 
 fn main() {
-    let mut args = std::env::args();
+    let mut args = std::env::args_os();
     let _ = args.next();
-    if args.next().as_deref() == Some("--buttercap-update-worker") {
+    if args.next().as_deref() == Some("--buttercap-update-worker".as_ref()) {
         let result = args
             .next()
-            .and_then(|pid| pid.parse().ok())
+            .and_then(|pid| pid.to_str()?.parse().ok())
             .ok_or_else(|| anyhow::anyhow!("Invalid updater process ID."))
             .and_then(updates::run_worker);
         if let Err(error) = result {
@@ -43,7 +45,15 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let play = shortcut::requested(std::env::args_os().skip(1))?;
+    let dir = std::env::current_exe()?
+        .parent()
+        .ok_or("No application folder")?
+        .to_owned();
     if shell::restore_existing() {
+        if let Some(id) = play {
+            shortcut::launch(&dir, &id)?;
+        }
         return Ok(());
     }
     let icon = image::load_from_memory_with_format(ICON, image::ImageFormat::Ico)?.into_rgba8();
@@ -67,12 +77,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         persist_window: false,
         ..Default::default()
     };
-    let dir = std::env::current_exe()?
-        .parent()
-        .ok_or("No application folder")?
-        .to_owned();
     updates::recover(&dir)?;
-    let controller = state::Controller::new(dir)?;
+    let mut controller = state::Controller::new(dir)?;
+    if let Some(id) = play {
+        controller.play_shortcut(&id)?;
+    }
     eframe::run_native(
         "ButterCap",
         options,

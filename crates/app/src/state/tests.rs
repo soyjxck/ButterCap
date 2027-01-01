@@ -139,6 +139,59 @@ fn attach_follows_the_chosen_process_until_another_selection() {
 
 #[test]
 #[ignore = "Requires the local ButterCap endpoint to be free"]
+fn auto_generation_selects_one_source_and_keeps_manual_control() {
+    use crate::smooth_motion::Preference;
+    use buttercap_ipc::DriverStatus;
+    let dir = fixture();
+    let mut model = Controller::new(dir.path().into()).unwrap();
+    let client = Client::new(0, FrameSource::DxgiInjection).unwrap();
+    let publish = |api, multiplier| {
+        client.set_driver_status(Some(DriverStatus {
+            api,
+            multiplier,
+            dynamic: multiplier > 2,
+            ..Default::default()
+        }))
+    };
+    publish(12, 0);
+    until(|| client.request() == Some(0));
+    model.refresh_targets();
+    let id = model.active.id().unwrap();
+    model.set_attached(id, true);
+    model.rate(120_000);
+    model.generation.cache.insert(id, Some(Preference::On(1)));
+    model.choose_generation(true, 1);
+    assert!(model.auto_generation());
+    assert!(Book::open(dir.path()).auto_frame_generation(&model.active.path));
+    let check = |model: &mut Controller, rate: u32| {
+        until(|| {
+            model.refresh_generation();
+            model.read();
+            model.applied && client.request() == Some(rate) && model.graph_limits().0 == rate
+        });
+    };
+    check(&mut model, 60_000);
+    assert!(model.generation_label().contains("NVIDIA Smooth Motion"));
+    publish(12, 4);
+    check(&mut model, 30_000);
+    assert!(model.generation_label().contains("NVAPI"));
+    publish(12, 1);
+    check(&mut model, 120_000);
+    publish(11, 0);
+    until(|| model.active.session.as_ref().unwrap().renderer_api() == Some(11));
+    check(&mut model, 120_000);
+    model.choose_generation(false, 3);
+    publish(12, 4);
+    check(&mut model, 40_000);
+    assert!(!model.auto_generation());
+    drop(client);
+    until(|| model.host.sessions().is_empty());
+    model.refresh_generation();
+    assert!(model.generation.cache.is_empty());
+}
+
+#[test]
+#[ignore = "Requires the local ButterCap endpoint to be free"]
 fn frame_generation_uses_reported_factor_once_and_freezes_the_base_request() {
     let dir = fixture();
     let mut model = Controller::new(dir.path().into()).unwrap();
@@ -178,6 +231,24 @@ fn frame_generation_uses_reported_factor_once_and_freezes_the_base_request() {
     model.read();
     assert_eq!(model.base_request(), 60_000);
     assert_eq!(model.profile().request(), 120_000);
+}
+
+#[test]
+#[ignore = "Requires the local ButterCap endpoint to be free"]
+fn foreground_window_can_precede_its_renderer_connection() {
+    let dir = fixture();
+    let mut app = Controller::new(dir.path().into()).unwrap();
+    let saved = dir.path().join("Other game.exe");
+    app.book.select_game(&saved).unwrap();
+    app.refresh_targets();
+    app.select(app.targets.iter().position(|t| t.path == saved).unwrap());
+    app.steam.foreground = std::process::id();
+    app.refresh_targets();
+    assert_eq!(app.active.path, saved);
+    let client = Client::new(0, FrameSource::Sdk).unwrap();
+    until(|| client.request() == Some(0));
+    app.refresh_targets();
+    assert_eq!(app.active.session.as_ref().unwrap().pid, std::process::id());
 }
 
 #[test]

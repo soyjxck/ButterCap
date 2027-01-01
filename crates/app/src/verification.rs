@@ -1,7 +1,7 @@
 //! Opt-in end-to-end checks. The portable build omits this entire module.
 //! cargo xtask desktop runs a separate copy in a new disposable directory.
 use crate::state::{Controller, Panel};
-use buttercap_controller::LaunchMode;
+use buttercap_controller::{Book, LaunchMode};
 use buttercap_ipc::FrameSource;
 use eframe::egui::{Context, Event, ViewportCommand as Window, vec2};
 use std::{
@@ -26,6 +26,8 @@ enum Stage {
     Setup,
     GameOption,
     Game,
+    AutoGeneration,
+    ManualGeneration,
     Integrated,
     DirectX,
     Orbit,
@@ -162,7 +164,8 @@ impl Run {
                 }
                 Stage::Setup => {
                     model.open_options();
-                    model.save_options(None, 2);
+                    assert!(!model.auto_generation());
+                    model.choose_generation(false, 2);
                     Stage::Advanced
                 }
                 Stage::Advanced => {
@@ -176,7 +179,7 @@ impl Run {
                     model.change_addon();
                     assert_eq!(model.addon.as_ref().unwrap().status(), AddonStatus::Ready);
                     assert_eq!(model.manual_multiplier(), 2);
-                    model.save_options(None, 1);
+                    model.choose_generation(false, 1);
                     model.setup_game();
                     model.choose_mode(LaunchMode::GodotLimit);
                     model.rate(30_000);
@@ -203,8 +206,44 @@ impl Run {
                     assert!(
                         (22.5..31.3).contains(&model.frames.fps) && model.frames.mean_wait_ms > 0.
                     );
+                    model.open_options();
+                    model.choose_generation(true, 1);
+                    Stage::AutoGeneration
+                }
+                Stage::AutoGeneration => {
+                    assert!(model.auto_generation() && model.setup_error.is_none());
+                    let saved = Book::open(&model.folder);
+                    assert!(saved.auto_frame_generation(&model.active.path));
+                    assert_eq!(saved.multiplier(&model.active.path), 1);
+                    // The fixture has no SDK factor. Check the session's actual
+                    // automatic selection without assuming a driver profile.
+                    let reading = model.active.session.as_ref().unwrap().read(30_000);
+                    assert_eq!(reading.automatic_multiplier, Some(model.multiplier()));
+                    assert_eq!(model.profile().request(), 30_000);
+                    model.choose_generation(false, 2);
+                    assert!(model.setup_error.is_none());
+                    model.close_panel();
+                    Stage::ManualGeneration
+                }
+                Stage::ManualGeneration => {
+                    assert!(!model.auto_generation());
+                    let saved = Book::open(&model.folder);
+                    assert!(!saved.auto_frame_generation(&model.active.path));
+                    assert_eq!(saved.multiplier(&model.active.path), 2);
+                    assert_eq!(model.profile().request(), 30_000);
+                    assert_eq!(model.base_request(), 15_000);
+                    let reading = model.active.session.as_ref().unwrap().read(30_000);
+                    assert_eq!(reading.automatic_multiplier, None);
+                    // The fixture renders base frames only. Use the same
+                    // tolerance as the initial 30 FPS run at half the rate.
+                    assert!(
+                        (22.5..31.3).contains(&(2. * model.frames.fps))
+                            && model.frames.mean_wait_ms > 0.
+                    );
                     close_owned(self.renderer.unwrap(), "LocalGraphicsTest");
                     model.add_game(&model.folder.join("dx/DirectXGame.exe"));
+                    assert!(!model.auto_generation());
+                    assert_eq!(model.manual_multiplier(), 1);
                     model.choose_mode(LaunchMode::Integrated);
                     model.rate(30_000);
                     assert!(!model.running() && model.setup_error.is_none());
@@ -325,7 +364,23 @@ impl Run {
                         .as_ref()
                         .is_some_and(|s| Some(s.pid) == self.directx)
             }
-            Stage::Game => model.applied && model.receiving && !model.active.demo && n > 36,
+            Stage::Game | Stage::AutoGeneration | Stage::ManualGeneration => {
+                // Auto checks the live policy on fresh telemetry. Reserve the
+                // fixture's nine-second lifetime for both pacing measurements.
+                let ready = match self.stage {
+                    Stage::AutoGeneration => n > 0,
+                    _ => n > 36,
+                };
+                model.applied
+                    && model.receiving
+                    && !model.active.demo
+                    && ready
+                    && model
+                        .active
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| Some(s.pid) == self.renderer)
+            }
             Stage::Orbit => {
                 model.applied
                     && model.receiving

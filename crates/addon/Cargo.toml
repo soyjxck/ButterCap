@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 
 [target.'cfg(windows)'.dependencies]
 buttercap-ipc = { path = "../ipc" }
-buttercap-limiter = { path = "../limiter" }
+buttercap-limiter = { path = "../limiter", features = ["dxgi-status"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",

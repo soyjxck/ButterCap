@@ -137,7 +137,7 @@ fn controls(ui: &mut Ui, model: &mut Controller) {
     if model.settings_read_only {
         ui.colored_label(
             model.theme.palette().warning,
-            "Unrecognized settings saved on disk. Changes last for this session.",
+            tr("Unrecognized settings saved on disk. Changes last for this session."),
         );
     }
     if let Some(message) = &model.settings_message {
@@ -153,7 +153,7 @@ mod tests {
         let dir = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
         let mut p = Settings::read(dir.path()).unwrap();
         assert!(p.hotkeys && !p.gamepad && !p.topmost);
-        p.language = "fr".into();
+        p.language = "ms".into();
         p.topmost = true;
         p.save(dir.path()).unwrap();
         assert_eq!(Settings::read(dir.path()).unwrap(), p);

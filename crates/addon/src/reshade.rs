@@ -3,7 +3,8 @@
 //! <https://github.com/crosire/reshade/tree/v6.9.1/include>
 //!
 //! ReShade owns the graphics objects. Only the integer identity of a swap
-//! chain is retained across calls. The add-on never loads a graphics library.
+//! chain is retained across calls. The callback can also read driver
+//! status on a borrowed Direct3D 11 or 12 device during presentation.
 
 use super::primary::{Action, Primary};
 use buttercap_ipc::FrameSource;
@@ -43,7 +44,7 @@ struct Host {
 
 impl Host {
     unsafe fn from_module(module: HMODULE) -> Option<Self> {
-        // SAFETY: ReShade supplies its own live module to AddonInit. These
+        // SAFETY: The caller supplies a live ReShade module. These
         // signatures are the exported C functions in the public API header.
         // Resolve all four before registering anything.
         unsafe {
@@ -86,8 +87,8 @@ struct Device {
     vtable: *const DeviceMethods,
 }
 
-// The base api_object exposes get_native, get_private_data and
-// set_private_data. We only need the public methods that follow that prefix.
+// ReShade 6.9.1 reshade_api_device.hpp, api_object::get_native returns
+// uint64_t on both x86 and x64. The next two slots are private-data methods.
 #[repr(C)]
 struct SwapchainMethods {
     base: [*const c_void; 3],
@@ -97,7 +98,8 @@ struct SwapchainMethods {
 
 #[repr(C)]
 struct DeviceMethods {
-    base: [*const c_void; 3],
+    get_native: Method<Device, u64>,
+    private_data: [*const c_void; 2],
     get_api: Method<Device, u32>,
 }
 
@@ -121,6 +123,41 @@ unsafe fn source(chain: *mut Swapchain) -> Option<FrameSource> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Observation {
+    Renderer(FrameSource),
+    Device(FrameSource),
+}
+
+fn observation(host: FrameSource, reported: FrameSource) -> Option<Observation> {
+    // ReShade may unload its standalone add-on during device destruction.
+    // Keep driver library lifetimes out of that path. Only the process-lifetime
+    // runtime registration can borrow a native device for a driver query.
+    if !matches!(host, FrameSource::Direct3D11 | FrameSource::Direct3D12) {
+        return None;
+    }
+    match reported {
+        FrameSource::DxgiInjection => Some(Observation::Device(host)),
+        id if id == host => Some(Observation::Renderer(host)),
+        _ => None,
+    }
+}
+
+/// The caller must verify the host's native API is Direct3D 11 or 12.
+unsafe fn observe_device(chain: *mut Swapchain, api: FrameSource, pacer: &mut Limiter) {
+    // SAFETY: ReShade lends this device and its native ID3D11Device or
+    // ID3D12Device for the callback. No query via the host swap chain.
+    // https://github.com/crosire/reshade/blob/v6.9.1/include/reshade_api_device.hpp#L264-L273
+    let device = unsafe { ((*(*chain).vtable).get_device)(chain) };
+    if device.is_null() {
+        return;
+    }
+    let native = unsafe { ((*(*device).vtable).get_native)(device) };
+    let address = usize::try_from(native).unwrap_or_default();
+    // SAFETY: Device and API come from the same live ReShade chain.
+    unsafe { pacer.observe_device(api as u32, address as *mut c_void) };
+}
+
 unsafe fn visible_area(chain: *mut Swapchain) -> u64 {
     let mut size = RECT::default();
     // SAFETY: The host guarantees a live chain in present. Win32 checks the
@@ -140,8 +177,9 @@ unsafe fn visible_area(chain: *mut Swapchain) -> u64 {
 }
 
 struct State {
-    host: Host,
+    map_source: fn(FrameSource) -> Option<FrameSource>,
     primary: Primary,
+    observation: Option<Observation>,
     active: Option<(FrameSource, Limiter)>,
     retry_after: u64,
 }
@@ -174,10 +212,13 @@ unsafe extern "C" fn present(
     }
     if action == Action::Start || state.active.is_none() {
         // SAFETY: The chain is still within this presentation callback.
-        let Some(api) = (unsafe { source(chain) }) else {
+        let Some((host, api)) = (unsafe { source(chain) })
+            .and_then(|host| (state.map_source)(host).map(|api| (host, api)))
+        else {
             state.primary.release(chain as usize);
             return;
         };
+        state.observation = observation(host, api);
         if state.active.as_ref().map(|(source, _)| *source) != Some(api) {
             state.active = None;
             let Ok(pacer) = Limiter::for_addon(api) else {
@@ -191,6 +232,15 @@ unsafe extern "C" fn present(
         if action == Action::Start {
             pacer.reset();
         }
+        match state.observation {
+            Some(Observation::Device(api)) => {
+                // SAFETY: The host's D3D11/12 identity was checked when this
+                // primary chain was selected and is rechecked on every switch.
+                unsafe { observe_device(chain, api, pacer) };
+            }
+            Some(Observation::Renderer(api)) => pacer.report_renderer(api as u32),
+            None => {}
+        }
         pacer.wait();
     }
 }
@@ -202,25 +252,43 @@ unsafe extern "C" fn destroy_swapchain(chain: *mut Swapchain, _resize: bool) {
     }
 }
 
+/// A standalone add-on unregisters at AddonUninit. An external runtime
+/// registration lives as long as the process and survives device recreation.
+pub(super) struct Registration {
+    host: Host,
+    addon: usize,
+}
+
 /// # Safety
-/// Called by ReShade after module load with its own module and this add-on.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn AddonInit(addon: HMODULE, module: HMODULE) -> bool {
+/// Both modules must be live at registration and when dropping the result.
+/// Register only outside DllMain. ReShade owns all callback arguments.
+pub(super) unsafe fn register(
+    addon: HMODULE,
+    module: HMODULE,
+    map_source: fn(FrameSource) -> Option<FrameSource>,
+) -> Option<Registration> {
     if addon.is_null() || module.is_null() {
-        return false;
+        return None;
     }
-    // SAFETY: The caller owns both live modules through AddonUninit.
-    let Some(host) = (unsafe { Host::from_module(module) }) else {
-        return false;
-    };
+    // SAFETY: Both modules are live per the caller's contract.
+    let host = unsafe { Host::from_module(module) }?;
+    unsafe { subscribe(host, addon, map_source) }
+}
+
+unsafe fn subscribe(
+    host: Host,
+    addon: HMODULE,
+    map_source: fn(FrameSource) -> Option<FrameSource>,
+) -> Option<Registration> {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: The function signature and version match the pinned host SDK.
     if guard.is_some() || !unsafe { (host.register)(addon, API_VERSION) } {
-        return false;
+        return None;
     }
     *guard = Some(State {
-        host,
+        map_source,
         primary: Primary::default(),
+        observation: None,
         active: None,
         retry_after: 0,
     });
@@ -230,22 +298,119 @@ pub unsafe extern "C" fn AddonInit(addon: HMODULE, module: HMODULE) -> bool {
         (host.listen)(addon, DESTROY_SWAPCHAIN, destroy_swapchain as *const c_void);
         (host.listen)(addon, PRESENT, present as *const c_void);
     }
-    true
+    Some(Registration {
+        host,
+        addon: addon as usize,
+    })
 }
 
-/// # Safety
-/// ReShade must call this before unloading either module, outside DllMain.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn AddonUninit(addon: HMODULE, _module: HMODULE) {
-    let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let Some(state) = state else { return };
-    let host = state.host;
-    // SAFETY: Removal uses the same host, module, events and function pointers
-    // as initialization. State is no longer accessible to a late callback.
-    unsafe {
-        (host.unlisten)(addon, PRESENT, present as *const c_void);
-        (host.unlisten)(addon, DESTROY_SWAPCHAIN, destroy_swapchain as *const c_void);
-        drop(state); // Join the pipe worker while this module is still loaded.
-        (host.unregister)(addon);
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let addon = self.addon as HMODULE;
+        // SAFETY: Removal uses the same host, module, events and function pointers
+        // as registration. State is no longer accessible to a late callback.
+        unsafe {
+            (self.host.unlisten)(addon, PRESENT, present as *const c_void);
+            (self.host.unlisten)(addon, DESTROY_SWAPCHAIN, destroy_swapchain as *const c_void);
+            drop(state); // Join the pipe worker while this module is still loaded.
+            (self.host.unregister)(addon);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_process_lifetime_registration_reads_the_native_d3d_device() {
+        use FrameSource::*;
+        for supported in [Direct3D11, Direct3D12] {
+            assert_eq!(
+                observation(supported, supported),
+                Some(Observation::Renderer(supported))
+            );
+            assert_eq!(
+                observation(supported, DxgiInjection),
+                Some(Observation::Device(supported))
+            );
+        }
+        for other in [OpenGL, Vulkan, Direct3D9, Direct3D10] {
+            assert_eq!(observation(other, other), None);
+            assert_eq!(observation(other, Direct3D11), None);
+            assert_eq!(observation(other, DxgiInjection), None);
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Call {
+        Register(u32),
+        Listen(u32, usize),
+        Unlisten(u32, usize),
+        Unregister,
+    }
+
+    static CALLS: Mutex<Vec<Call>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn accept(_: HMODULE, version: u32) -> bool {
+        CALLS.lock().unwrap().push(Call::Register(version));
+        true
+    }
+
+    unsafe extern "C" fn decline(_: HMODULE, _: u32) -> bool {
+        false
+    }
+
+    unsafe extern "C" fn listen(_: HMODULE, event: u32, callback: *const c_void) {
+        CALLS
+            .lock()
+            .unwrap()
+            .push(Call::Listen(event, callback as usize));
+    }
+
+    unsafe extern "C" fn unlisten(_: HMODULE, event: u32, callback: *const c_void) {
+        CALLS
+            .lock()
+            .unwrap()
+            .push(Call::Unlisten(event, callback as usize));
+    }
+
+    unsafe extern "C" fn unregister(_: HMODULE) {
+        CALLS.lock().unwrap().push(Call::Unregister);
+    }
+
+    #[test]
+    fn only_an_accepted_registration_subscribes_and_it_unsubscribes_once() {
+        use Call::*;
+        let mut host = Host {
+            register: decline,
+            unregister,
+            listen,
+            unlisten,
+        };
+        let addon = std::ptr::dangling_mut();
+        // SAFETY: All callbacks are local test functions and ignore the handle.
+        unsafe {
+            assert!(subscribe(host, addon, Some).is_none());
+            host.register = accept;
+            let registration = subscribe(host, addon, Some).unwrap();
+            assert!(subscribe(host, addon, Some).is_none());
+            drop(registration);
+        }
+        let destroy = destroy_swapchain as *const c_void as usize;
+        let present = present as *const c_void as usize;
+        assert_eq!(
+            *CALLS.lock().unwrap(),
+            [
+                Register(21),
+                Listen(8, destroy),
+                Listen(74, present),
+                Unlisten(74, present),
+                Unlisten(8, destroy),
+                Unregister,
+            ]
+        );
+        assert!(STATE.lock().unwrap().is_none());
     }
 }

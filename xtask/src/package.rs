@@ -12,7 +12,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // Declarations for hosts with a C-compatible FFI. The functions are
 // implemented by crates/native in Rust.
-const HEADER: &str = r#"#ifndef BUTTERCAP_H
+pub(crate) const HEADER: &str = r#"#ifndef BUTTERCAP_H
 #define BUTTERCAP_H
 #include <stdint.h>
 #ifdef __cplusplus
@@ -192,6 +192,7 @@ fn sources(root: &Path) -> Result<Vec<PathBuf>> {
         "third_party/glasscap/NOTICE.md",
         "sdk/buttercap_graphics.h",
         "sdk/buttercap_latency.hpp",
+        "sdk/tests/latency.cpp",
         "docs/Latency.md",
         "docs/DirectDraw.md",
         "sdk/godot/ButterCapDirectX.gdextension",

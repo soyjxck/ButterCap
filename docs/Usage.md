@@ -4,14 +4,32 @@ ButterCap runs on Windows x64. Extract the complete ZIP to a folder you can writ
 
 ## Settings and shortcuts
 
-Open **Settings** with the sliders icon next to Theme or press **Ctrl+,**. ButterCap saves your choices in `ButterCap.settings.json`. Language changes take effect immediately. The dashboard, main controls and tray have 31 language choices. Longer instructions, diagnostic messages and some dynamic labels remain in English. Windows needs a font for the chosen script.
+Open **Settings** with the sliders icon next to Theme or press **Ctrl+,**. ButterCap saves your choices in `ButterCap.settings.json`. Language changes take effect immediately. The dashboard, main controls and tray have 32 language choices, including Malay. Longer instructions, diagnostic messages and some dynamic labels remain in English. Windows needs a font for the chosen script.
 
 - **Always on top** pins the dashboard above ordinary windows. Exclusive fullscreen can cover it.
 - **Minimize to tray** keeps the controller running in the notification area. Open the icon to restore it, or right-click to adjust the selected limit, pin the dashboard or quit. Closing the window exits.
 - **Start with Windows** registers this copy for the current user with `--tray`. This is off initially. Turn it off before moving or deleting this folder. Launching the same copy again restores its window.
 - **Follow foreground games** selects the focused connected game, saved game or recognised game window. It keeps your frozen capture, and manual selection wins until the focus changes. Turn this off to keep control on a specific game.
 - **Global hotkeys** use **Alt+Shift+L** to toggle the selected profile, **Alt+Shift+Up/Down** to raise or lower its limit by 1 FPS, and **Alt+Shift+B** to show or hide the controller. Turn these off if another program needs those keys.
-- **Gamepad controls** are optional. With an XInput controller, press **View + Menu** together to show or hide ButterCap. On the focused dashboard use **A** to toggle, **B** to minimize, the D-pad up/down to adjust FPS and **LB/RB** to switch games.
+- **Gamepad controls** are off by default. Turn them on to use the [gamepad shortcuts](#gamepad-shortcuts). ButterCap reads buttons without sending input to the game.
+
+### Gamepad shortcuts
+
+ButterCap listens to up to four controllers. If Windows reports any XInput device, including a virtual controller from a remapper, ButterCap uses only XInput to avoid processing a press twice. To try the native mapping, disconnect any XInput pads and turn off virtual XInput output first. Allow about two seconds for detection, then release any held buttons before trying a shortcut.
+
+When no XInput device is connected, ButterCap uses Windows.Gaming.Input. Generic USB pads and handheld controls need a Windows UI navigation mapping. If Windows has no mapping, ButterCap also recognises specific DualShock 4, DualSense and DualSense Edge layouts. Other unmapped devices are ignored.
+
+| Action | XInput | Native PlayStation layout | Windows navigation |
+| --- | --- | --- | --- |
+| Show or minimize ButterCap from any window | View + Menu | Share + Options or Create + Options | View + Menu |
+| Toggle the selected limit | A | Cross | Accept |
+| Minimize ButterCap | B | Circle | Cancel |
+| Adjust the limit by 1 FPS | D-pad up/down | D-pad up/down | Up/down |
+| Previous or next game | LB/RB | L1/R1 | Page left/right, if available |
+
+Only the two-button shortcut works outside the focused dashboard, while editing FPS or while a menu is open. Hold up or down for 400 ms to repeat. Changing the selected game, switching windows or disconnecting the pad stops the repeat.
+
+To check your setup, select a game on the dashboard, tap up once and confirm the limit changes by 1 FPS. Tap down to restore it. Switch to another window and try the two-button shortcut to bring ButterCap back. Automated tests cover button mappings and simulated device changes. Physical controllers and handhelds still need verification, and USB and Bluetooth layouts can differ.
 
 ## Appearance
 
@@ -38,7 +56,7 @@ With the Orbit window focused, **Space** pauses or resumes it and **Esc** closes
 
 When **Detected** appears on your dashboard, use **Attach** beside the game to connect to the identified process. Check that the executable and PID match the game first.
 
-Choose **Attach** in the title bar or press **Ctrl+R**. ButterCap lists connected games, visible open applications and Steam titles. The number on the button counts the entries. The list updates automatically.
+Choose **Attach** in the title bar, double-click the bottom status bar or press **Ctrl+R** to select a different game. ButterCap lists connected games, visible open applications and Steam titles. The number on the button counts the entries. The list updates automatically.
 
 | What you see | What you can do |
 | --- | --- |
@@ -68,20 +86,28 @@ Use only an offline game that permits the chosen method and has no anti-cheat. U
 1. If the game is already open, use [Running games](#running-games). To choose a startup method, select **Add game** or drop its local EXE onto the controller. Choose the executable that renders frames. A store launcher or bootstrapper may start a different process.
 2. Select **Live Vulkan**, **Runtime hook** for a selected-process graphics hook, **DXGI proxy** for a restart-based DXGI hook, **DX / OpenGL** for an integrated game, or **Game option** for a startup-only request. Check the requirements below.
 3. Choose a preset. For another value, select **Later**, edit the number on the dashboard, and open **Play options**. Each new game starts with the limit off.
-4. Check the EXE and choose **Launch game**. Only this button starts the selected program. Hover over the EXE to see its full path. Selecting a file or opening an old profile never starts a game.
+4. Check the EXE and choose **Launch game**. Hover over the EXE to see its full path. Selecting a file or opening a profile never starts a game. You can also [create a Windows shortcut](#advanced-game-options) for future launches.
 5. For live control, confirm **Live**, the API and the process ID before adjusting the cap. **Starting** means ButterCap has launched the program and is waiting for the first connection. A saved limit by itself cannot control a running game.
 
 ### Advanced game options
 
 Open **Game setup → Advanced** on the rendering EXE's profile.
 
-**Frame generation** uses the FPS field as the desired output rate. Choose the total multiplier including the real frame. At 120 FPS with 3× generation, ButterCap requests 40 base FPS. Use 2× for a matching Smooth Motion configuration. Leave this off for a renderer that already calls ButterCap on every output frame. The minimum base request is 10 FPS. The graph and CSV describe real callback intervals and the base request. ButterCap cannot guarantee how many frames reach the monitor.
+**Create game shortcut** saves a Windows shortcut at a location you choose. Pick an unused name. Open the shortcut to start the game with its saved launch method and latest cap. It starts ButterCap if needed. If the game is already running, switch to **Running games**. After changing the launch method or moving the game, create a new shortcut. Deleting a shortcut leaves your profile intact.
 
-Participating SDK games can report their current factor, including 1× when generation is disabled. This overrides the manual choice. The optional pre-input SDK adapters integrate Reflex, AMD Anti-Lag 2 and Intel XeLL in engines that supply the required contexts. See `sdk/Latency.md`. Choosing a multiplier does not enable a vendor feature.
+**Frame generation** uses the FPS field as the desired output rate. Choose the total multiplier including the real frame. At 120 FPS with 3× generation, ButterCap requests 40 base FPS. Leave this **Off** if the renderer already calls ButterCap on every output frame. The minimum base request is 10 FPS. The graph and CSV describe real callback intervals and the base request. ButterCap cannot guarantee how many frames reach the monitor.
+
+Choose **Auto** separately for each game. On supported Direct3D 11 and 12 presentation paths, **NVAPI** shows the latest multiplier the driver reports, including changes during Dynamic MFG. A 1× report keeps the full rate. When no multiplier is available, ButterCap checks the NVIDIA profile for the game's executable and renderer. If Smooth Motion is enabled for that Direct3D 11, Direct3D 12 or Vulkan renderer, the **Driver preference** label indicates an assumed 2×. Otherwise Auto uses 1×. A saved preference can be present even when the GPU generates no frames. Choose **Off** or a fixed multiplier if the estimate is wrong.
+
+The controller reads that profile once per opted-in renderer connection in the background. Reconnect the renderer after changing the driver profile. ButterCap leaves the profile unchanged. The status line can also show a low-latency flag or an existing NVIDIA sleep call from the game. Neither flag measures input latency. If you install the separate ReShade add-on, Auto uses the renderer identity and profile hint only. Live driver readings are available through the Direct3D presentation DLLs and DXGI runtime, including its built-in ReShade support.
+
+Participating SDK games can report their current factor, including 1× when generation is disabled. This overrides the manual choice. The optional pre-input SDK can select an enabled Reflex, AMD Anti-Lag 2 or Intel XeLL integration from the contexts the game supplies. With fixed DLSS frame generation and Reflex enabled, it switches to Reflex pacing below 50 base FPS. Dynamic MFG uses Reflex across the range. See `sdk/Latency.md`. Choosing a multiplier does not enable a vendor feature.
 
 **Choose launcher** links the window of a launcher or emulator to the exact rendering executable selected for this profile. Start the game normally. When one matching process is available ButterCap follows that process, including if its own window is hidden. If several copies match, select the intended PID in **Attach**. The link never starts an executable. A connected renderer gets its saved limit automatically. For an unconnected game, confirm **Attach**. Vulkan still requires a Vulkan-enabled launch.
 
-**ReShade** is optional. For an existing installation with full add-on support, the default add-on directory and a local `ReShade.ini`, close the game and use **Install add-on**. Start from the usual shortcut or the **DX / OpenGL** launch option. Avoid simultaneous limiters. Use **Remove add-on** with the same ButterCap build before updating or removing it. The controller checks the file contents before removal. It leaves custom directories, other versions and conflicting files alone.
+**ReShade** is optional. If your game already loads ReShade with full add-on support beside its EXE, try **Runtime hook** for Direct3D 9–12 or desktop OpenGL. ButterCap uses the loaded proxy's presentation event when ReShade accepts API 21 registration. This requires no separate ButterCap add-on. A proxy that loads later, uses a custom location or declines registration may leave the game disconnected.
+
+For the separate **Install add-on** option, use a full add-on installation with the default add-on directory and a local `ReShade.ini`. Close the game before installation. Start it from its usual shortcut or the **DX / OpenGL** launch option. Avoid simultaneous limiters. Use **Remove add-on** with the same ButterCap build before updating or removing it. The controller checks file contents before removal and leaves custom directories, other versions and conflicting files alone.
 
 ### Live Vulkan
 

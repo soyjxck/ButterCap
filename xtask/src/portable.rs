@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,7 +15,17 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-pub fn run(root: &Path, cases: &[String], output: &Path) -> Result<()> {
+// Both suites use the verified ZIP and the same local renderer binaries.
+// Only the full portable checks need to configure and launch the controller.
+pub fn prepare(root: &Path, output: &Path) -> Result<PathBuf> {
+    let dir = extract(output)?;
+    for target in [X64, X86] {
+        cargo(root, "build", target, &["-p", "buttercap-graphics-test"])?;
+    }
+    Ok(dir)
+}
+
+fn extract(output: &Path) -> Result<PathBuf> {
     let version = env!("CARGO_PKG_VERSION");
     let bundle = output.join(format!("ButterCap-{version}-win-x64.zip"));
     let dist = output.join("ButterCap");
@@ -45,6 +55,11 @@ pub fn run(root: &Path, cases: &[String], output: &Path) -> Result<()> {
         fs::write(path, data)?;
     }
     println!("Verified ZIP payload  {}", dir.display());
+    Ok(dir)
+}
+
+pub fn run(root: &Path, cases: &[String], output: &Path) -> Result<()> {
+    let dir = prepare(root, output)?;
     fs::write(dir.join("ButterCap.updates"), "off\n")?;
     fs::write(
         dir.join("ButterCap.settings.json"),
@@ -52,10 +67,94 @@ pub fn run(root: &Path, cases: &[String], output: &Path) -> Result<()> {
     )?;
     smoke(&dir)?;
     sdk::run(&dir.join("ButterCapNative.dll"))?;
-    for target in [X64, X86] {
-        cargo(root, "build", target, &["-p", "buttercap-graphics-test"])?;
+    if cases.is_empty() || cases.iter().any(|c| c == "Direct3D12-64") {
+        shortcut(root, &dir)?;
     }
     graphics::run(root, cases, Some(&dir))
+}
+
+// Exercise both startup paths using a saved profile in the disposable package.
+// The fixture's no-argument mode is an integrated Direct3D 12 renderer.
+fn shortcut(root: &Path, dir: &Path) -> Result<()> {
+    use buttercap_controller::{Book, GameImage, LaunchMode, Profile};
+    let game = dir.join("Shortcut test");
+    fs::create_dir(&game)?;
+    let exe = game.join("Local Graphics Test.exe");
+    fs::copy(
+        root.join("artifacts/rust")
+            .join(X64)
+            .join("release/graphics_test.exe"),
+        &exe,
+    )?;
+    let image = GameImage::inspect(&exe)?;
+    let mut book = Book::open(dir);
+    book.select_game(&exe)?;
+    book.set_launch_mode(&exe, LaunchMode::Integrated)?;
+    book.set_options(&exe, None, 2)?;
+    let id = book.shortcut_id(&exe).context("Missing game shortcut")?;
+    book.set(
+        &exe,
+        Profile {
+            enabled: true,
+            milli_fps: 60_000,
+        },
+    )?;
+    book.save()?;
+    let mut command = Command::new(dir.join("ButterCap.exe"));
+    command
+        .current_dir(dir)
+        .args(["--play", &id])
+        .env("TEMP", dir)
+        .env("TMP", dir);
+    let mut app = command.spawn()?;
+    let mut run = || -> Result<()> {
+        let output = game.join("intervals-us.txt");
+        for start in ["cold", "warm"] {
+            if start == "warm" {
+                let mut relaunch = command.spawn()?;
+                let deadline = Instant::now() + Duration::from_secs(12);
+                while relaunch.try_wait()?.is_none() {
+                    if Instant::now() >= deadline {
+                        relaunch.kill()?;
+                        relaunch.wait()?;
+                        bail!("Second shortcut failed to reuse the controller");
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                ensure!(relaunch.wait()?.success(), "Second shortcut launch failed");
+            }
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !output.exists() || image.is_running()? {
+                ensure!(
+                    Instant::now() < deadline,
+                    "{start} shortcut did not finish in time"
+                );
+                thread::sleep(Duration::from_millis(100));
+            }
+            let fps = crate::compatibility::post_present(&fs::read_to_string(&output)?, 30.)?;
+            fs::rename(&output, game.join(format!("{start}-us.txt")))?;
+            println!("PASS {start} shortcut, 60 FPS at 2x, renderer measured {fps:.2} FPS");
+        }
+        Ok(())
+    };
+    let result = run();
+    if let Some(window) = dashboard(app.id()) {
+        // SAFETY: Only the controller created above can own this window.
+        unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            app.kill()?;
+            app.wait()?;
+            result?;
+            bail!("Shortcut controller failed to close");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    result?;
+    ensure!(app.wait()?.success(), "Shortcut controller failed");
+    Ok(())
 }
 
 fn smoke(dir: &Path) -> Result<()> {

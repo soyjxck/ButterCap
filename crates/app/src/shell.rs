@@ -38,7 +38,7 @@ pub struct Options {
     pub tray: bool,
     pub topmost: bool,
     pub gamepad: bool,
-    pub pad_actions: bool,
+    pub pad_target: Option<eframe::egui::Id>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -176,6 +176,9 @@ impl Window {
                     self.show();
                 }
             }
+        }
+        if previous.pad_target != next.pad_target {
+            self.pad.borrow_mut().suspend();
         }
         if previous.gamepad != next.gamepad {
             // SAFETY: The timer belongs to this window, with no callback pointer.
@@ -326,12 +329,23 @@ impl Window {
                 }
                 Some(KEYS[index].1)
             }
-            WM_TIMER if wp == PAD_TIMER && options.gamepad => {
-                // SAFETY: No controller actions while another app has focus,
-                // except for the explicit show/hide chord.
-                let focused = options.pad_actions && unsafe { GetForegroundWindow() } == self.hwnd;
-                self.pad.borrow_mut().poll(focused)
+            WM_KILLFOCUS if options.gamepad => {
+                // A switch away and back can happen between timer ticks.
+                self.pad.borrow_mut().suspend();
+                return false;
             }
+            WM_TIMER if wp == PAD_TIMER && options.gamepad => self.pad.borrow_mut().poll(|| {
+                // SAFETY: Query our own UI thread and window. Only the
+                // explicit window chord is allowed off the active dashboard.
+                options.pad_target.is_some()
+                    && unsafe {
+                        GetForegroundWindow() == self.hwnd
+                            && GetFocus() == self.hwnd
+                            && IsWindowVisible(self.hwnd) != 0
+                            && IsIconic(self.hwnd) == 0
+                            && IsWindowEnabled(self.hwnd) != 0
+                    }
+            }),
             WM_TIMER if wp == TRAY_TIMER => {
                 // Winit's normal redraw request has no effect on a hidden
                 // HWND. Keep the controller's one-second minimized tick alive

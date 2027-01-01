@@ -1,5 +1,6 @@
 use crate::{LaunchMode, MAX, MIN};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -46,8 +47,24 @@ struct Entry {
     launcher: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     frame_multiplier: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    auto_frame_generation: bool,
     #[serde(flatten)]
     value: Profile,
+}
+
+impl Entry {
+    // Stable lookup key, not an authorization token. Derive it from the
+    // spelling stored on disk even if a connected client uses different case.
+    fn shortcut_id(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update(self.executable.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(
+            serde_json::to_vec(&self.launch_mode).expect("Launch mode serializes as a name"),
+        );
+        format!("{:x}", hash.finalize())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -147,6 +164,23 @@ impl Book {
             .iter()
             .map(|entry| (entry.executable.as_path(), entry.value))
     }
+    pub fn shortcut_id(&self, path: &Path) -> Option<String> {
+        self.doc
+            .profiles
+            .iter()
+            .find(|entry| same_path(path, &entry.executable))
+            .map(Entry::shortcut_id)
+    }
+    pub fn shortcut_target(&self, id: &str) -> Option<(&Path, LaunchMode, u32)> {
+        let entry = self
+            .doc
+            .profiles
+            .iter()
+            .find(|entry| entry.shortcut_id() == id)?;
+        let base =
+            buttercap_ipc::base_rate(entry.value.request(), entry.frame_multiplier.unwrap_or(1));
+        Some((&entry.executable, entry.launch_mode, base))
+    }
     pub fn get(&self, path: &Path) -> Profile {
         self.entries()
             .find(|(p, _)| same_path(path, p))
@@ -171,6 +205,27 @@ impl Book {
             .find(|p| same_path(path, &p.executable))
             .and_then(|e| e.frame_multiplier)
             .unwrap_or(1)
+    }
+    pub fn auto_frame_generation(&self, path: &Path) -> bool {
+        !same_path(path, self.demo())
+            && self
+                .doc
+                .profiles
+                .iter()
+                .any(|p| p.auto_frame_generation && same_path(path, &p.executable))
+    }
+    pub fn set_auto_frame_generation(&mut self, path: &Path, value: bool) -> io::Result<()> {
+        if same_path(path, self.demo()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let entry = self
+            .doc
+            .profiles
+            .iter_mut()
+            .find(|p| same_path(path, &p.executable))
+            .ok_or(io::ErrorKind::NotFound)?;
+        entry.auto_frame_generation = value;
+        Ok(())
     }
     pub fn launcher(&self, path: &Path) -> Option<&Path> {
         self.doc
@@ -244,6 +299,7 @@ impl Book {
                 launch_mode: LaunchMode::default(),
                 launcher: None,
                 frame_multiplier: None,
+                auto_frame_generation: false,
                 value,
             });
             self.doc
@@ -335,6 +391,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn automatic_frame_generation_preserves_manual_options_and_selected_game() {
+        let dir = crate::test_dir("profiles-auto-generation");
+        let game = dir.join("Game.exe");
+        let other = dir.join("Other").join("Game.exe");
+        let launcher = dir.join("Start.exe");
+        let mut book = Book::open(&dir);
+        assert!(book.set_auto_frame_generation(&game, true).is_err());
+        assert!(
+            book.set_auto_frame_generation(&dir.join("ButterCapDemo.exe"), true)
+                .is_err()
+        );
+        book.select_game(&game).unwrap();
+        assert!(!book.auto_frame_generation(&game));
+        book.set_launch_mode(&game, LaunchMode::GodotLimit).unwrap();
+        book.set_options(&game, Some(launcher.clone()), 3).unwrap();
+        book.select_game(&other).unwrap();
+        book.set_auto_frame_generation(&dir.join("GAME.exe"), true)
+            .unwrap();
+        book.set(
+            &game,
+            Profile {
+                milli_fps: 90_000,
+                enabled: true,
+            },
+        )
+        .unwrap();
+        book.save().unwrap();
+
+        let mut reopened = Book::open(&dir);
+        assert!(reopened.auto_frame_generation(&game));
+        assert!(!reopened.auto_frame_generation(&other));
+        assert_eq!(reopened.selected_game(), Some(other.as_path()));
+        assert_eq!(reopened.launch_mode(&game), LaunchMode::GodotLimit);
+        assert_eq!(reopened.multiplier(&game), 3);
+        assert_eq!(reopened.launcher(&game), Some(launcher.as_path()));
+        assert_eq!(reopened.get(&game).request(), 90_000);
+        reopened.set_auto_frame_generation(&game, false).unwrap();
+        reopened.save().unwrap();
+        let disabled = Book::open(&dir);
+        assert!(!disabled.auto_frame_generation(&game));
+        assert_eq!(disabled.multiplier(&game), 3);
+        assert!(
+            !fs::read_to_string(&disabled.file)
+                .unwrap()
+                .contains("AutoFrameGeneration")
+        );
+    }
+
+    #[test]
     fn renderer_options_are_scoped_to_the_exact_profile() {
         let dir = crate::test_dir("renderer-options");
         let path = dir.join("Game.exe");
@@ -388,6 +493,7 @@ mod tests {
         let first = Path::new(r"f:\DEMOS\GÁME.EXE");
         let other = Path::new(r"F:\Other\Gáme.exe");
         assert_eq!(b.get(first).request(), 59_940);
+        assert!(!b.auto_frame_generation(first));
         assert_eq!(b.get(Path::new("F:/Demos/Gáme.exe")).request(), 59_940);
         assert_eq!(b.get(Path::new(r"\\?\F:\Demos\Gáme.exe")).request(), 59_940);
         assert_eq!(b.get(b.demo()).request(), 117_000);

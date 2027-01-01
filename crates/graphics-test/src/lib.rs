@@ -120,10 +120,18 @@ pub fn frames(window: HWND, mut present: impl FnMut(f32) -> TestResult) -> TestR
     }
     // A short time limit and independent 10 ms rest keep the workload bounded
     // even with no external controller. File I/O happens after the measurement.
-    const MAX_FRAMES: usize = 1024;
-    let mut timestamps = Vec::with_capacity(MAX_FRAMES);
+    // Legacy device initialization can take several seconds on x86. The
+    // compatibility runner closes its fixture once 60 live samples arrive.
+    // Keep the standalone watchdog even if no connection is ever made.
+    let seconds = if std::env::args_os().nth(2).as_deref() == Some("--compatibility".as_ref()) {
+        25
+    } else {
+        9
+    };
+    let max_frames = seconds as usize * 110;
+    let mut timestamps = Vec::with_capacity(max_frames);
     let start = Instant::now();
-    'render: while timestamps.len() < MAX_FRAMES && start.elapsed() < Duration::from_secs(9) {
+    'render: while timestamps.len() < max_frames && start.elapsed() < Duration::from_secs(seconds) {
         unsafe {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {

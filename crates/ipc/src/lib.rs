@@ -4,7 +4,7 @@
 //! Each process does its pipe I/O on dedicated, cancellable worker threads.
 
 mod history;
-pub use history::{FrameSnapshot, Interval, Reading, Session};
+pub use history::{FrameSnapshot, GenerationMode, Interval, Reading, Session};
 
 #[cfg(any(windows, test))]
 mod protocol;
@@ -21,6 +21,17 @@ mod windows;
 pub use client::Client;
 #[cfg(windows)]
 pub use host::Host;
+
+/// Renderer identity and the latest read-only driver observation. A known
+/// renderer can still have no multiplier (zero) or an explicit 1x report.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DriverStatus {
+    pub api: u32,
+    pub multiplier: u32,
+    pub dynamic: bool,
+    pub low_latency: bool,
+    pub game_sleep: bool,
+}
 
 /// Convert an output target to the base render-loop budget. Round to the
 /// nearest milli-FPS and keep nonzero requests within the timer's range.

@@ -127,7 +127,9 @@ The controller builds arguments from a fixed list of supported engine switches a
 
 ### Previous integrations
 
-The legacy ReShade adapter has its own registration and window-selection logic. The portable package includes both optional adapters under `addons`. Existing adapters can still report data over the same pipe. The controller detects a legacy ButterCap add-on beside the game and avoids starting a second limiter. Custom locations cannot be detected reliably.
+The runtime and optional ReShade adapters share API 21 registration and primary-window selection. When a game-local ReShade proxy is already loaded, the runtime uses one presentation event and skips independent device probes, including when the host refuses registration. Vulkan uses its own layer. Without ReShade, the runtime waits for a second DXGI callback before choosing DXGI and gives a directly observed presentation API priority over driver-generated DXGI callbacks. This avoids charging the same frame twice across threads.
+
+The portable package includes both optional adapters under `addons`. They report over the same pipe. The controller detects a ButterCap add-on beside the game and avoids starting a second limiter. Custom locations cannot be detected reliably.
 
 ## Local communication
 
@@ -141,8 +143,8 @@ All wire fields are little-endian 32-bit integers. Reports begin with five field
 
 | Word | Meaning |
 | --- | --- |
-| 0 | ASCII `FPP2` or `FPF2` for SDK, `FPG2` for presentation DLLs or `FPA2` for layer and plug-in clients |
-| 1 | Local ceiling for `FPP2`, multiplier and ceiling for `FPF2`, packed API and ceiling for `FPG2`, or a source ID for `FPA2` |
+| 0 | ASCII `FPP2` or `FPF2` for SDK, `FPG2` for presentation DLLs, `FPA2` for layer and plug-in clients, or `FP11` and `FP12` for DXGI observations |
+| 1 | Local ceiling for `FPP2`, multiplier and ceiling for `FPF2`, packed API and ceiling for `FPG2`, source ID for `FPA2`, or packed source, observation and ceiling for `FP11` and `FP12` |
 | 2 | Acknowledged controller request in milli-FPS |
 | 3 | Sample count |
 | 4 | Dropped sample count since the previous packet |
@@ -151,11 +153,19 @@ All wire fields are little-endian 32-bit integers. Reports begin with five field
 
 `FPF2` is an optional [SDK report](Latency.md) with the known output multiplier (1–8) in the high byte and a base FPS ceiling in the remaining 24 bits. Unknown factors keep the original `FPP2` format. The host applies the reported multiplier or the profile fallback once, before sending the base limit. Every fresh multiplier starts a separate timing window.
 
+`FP11` and `FP12` identify a confirmed Direct3D 11 or 12 device. Bits 27–31 carry the source ID, bits 23–26 the reported multiplier (0–8), and bits 22, 21 and 20 indicate dynamic generation, low latency and game sleep respectively. The low 20 bits hold the local ceiling, which must be zero except for a matching presentation DLL. The host rejects mismatched renderer and source combinations. A zero multiplier means unavailable. Clients without a known device retain the original packet format. Use the controller from the same build for the new reports.
+
+Auto is scoped to a game profile. Each connection resolves its own multiplier and discards obsolete samples on changes. A live driver report overrides a Smooth Motion hint, which is valid only on the matching renderer. The controller caches the driver preference until disconnect. A manual choice bypasses both driver inputs. An explicit SDK multiplier always wins.
+
 The reply is `FPP2` followed by the requested rate. Each connection or rate change gets a new local generation. The worker omits samples and overflow counts from earlier generations. The controller starts a fresh history when the acknowledged request changes. Existing `FPP2` clients and saved profiles remain supported. Profiles can now include a launcher path and a default output multiplier.
 
 ## Dashboard and storage
 
 The Running games panel combines authenticated local client sessions, launches owned by the controller and Steam's per-user app status. A worker polls Steam independently of rendering and caches manifest data. A folder match can label a row or suggest a single saved profile. A matching folder never authorizes a cap. The IPC host still identifies the client and matches its full image path.
+
+The worker refreshes suggestions when the foreground window changes. Known engine window classes and installation markers help identify games. A focused window may appear before its rendering session connects. Manual selection takes priority until foreground changes. Ambiguous launcher mappings keep the individual process rows.
+
+An explicitly created Windows shortcut passes a profile identifier to the same portable controller. ButterCap derives it from the saved executable path and launch mode, then looks up the current rate and multiplier. The identifier is a lookup key only. The normal image and launch checks still apply. The shortcut accepts no game path or arbitrary command arguments.
 
 Attach and Detach operate on the session ID, which uniquely identifies a connection for the lifetime of the host. A detached session returns a zero request on its next exchange and discards incoming samples. Its profile remains available to other sessions. Reattaching clears the graph and resumes the current profile. New connections start attached. This uses the existing wire format and profile schema.
 

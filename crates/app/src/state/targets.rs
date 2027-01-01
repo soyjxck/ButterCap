@@ -219,8 +219,23 @@ impl Controller {
             }
             _ => 2,
         });
+        let focused = targets.iter().position(|t| {
+            t.session
+                .as_ref()
+                .is_some_and(|s| s.pid == foreground && s.attached())
+                || (t.session.is_none()
+                    && self
+                        .steam
+                        .foreground_process()
+                        .is_some_and(|p| same_path(&t.path, &p.path)))
+        });
         let changed = foreground != self.last_foreground;
-        self.last_foreground = foreground;
+        // A game's window can appear before Steam recognizes it or before
+        // its renderer connects. Leave that focus change pending until we
+        // have a candidate, unless the user selected another row meanwhile.
+        if changed {
+            self.last_foreground = if focused.is_some() { foreground } else { 0 };
+        }
         self.targets = targets;
         // A frozen graph belongs to its original session. Do not silently
         // retitle its samples when a renderer exits or another copy connects.
@@ -260,18 +275,9 @@ impl Controller {
         } else if changed
             && self.settings.follow
             && self.panel == Panel::Main
-            && let Some(focused) = targets.iter().find(|t| {
-                t.session
-                    .as_ref()
-                    .is_some_and(|s| s.pid == foreground && s.attached())
-                    || (t.session.is_none()
-                        && self
-                            .steam
-                            .foreground_process()
-                            .is_some_and(|p| same_path(&t.path, &p.path)))
-            })
+            && let Some(index) = focused
         {
-            choice = Some(focused);
+            choice = Some(&targets[index]);
         } else if new_client
             && self.settings.follow
             && self.active.demo

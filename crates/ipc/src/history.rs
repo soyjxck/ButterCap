@@ -1,4 +1,4 @@
-use crate::{FrameSource, base_rate};
+use crate::{DriverStatus, FrameSource, base_rate};
 use std::{
     collections::VecDeque,
     io::{self, Write},
@@ -108,6 +108,19 @@ pub struct Reading {
     pub frames: Arc<FrameSnapshot>,
     /// SDK-reported multiplier for this snapshot. Zero means unknown.
     pub frame_multiplier: u32,
+    /// Automatic scaling for this snapshot, captured with its samples.
+    pub automatic_multiplier: Option<u32>,
+    /// Captured under the same lock so the source label follows the graph.
+    pub driver_status: Option<DriverStatus>,
+}
+
+/// Per-connection policy. A profile hint is valid only on its own renderer.
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub enum GenerationMode {
+    #[default]
+    Manual,
+    Auto,
+    SmoothMotion(u32),
 }
 
 #[derive(Default, Debug)]
@@ -115,6 +128,9 @@ struct History {
     detached: bool,
     acknowledged: u32,
     reported_multiplier: u32,
+    driver: Option<DriverStatus>,
+    mode: GenerationMode,
+    pending_mode: bool,
     multiplier: u32,
     skip_batches: u8,
     skip_interval: bool,
@@ -126,6 +142,31 @@ struct History {
 }
 
 impl History {
+    fn automatic_multiplier(&self, source: FrameSource) -> Option<u32> {
+        if self.mode == GenerationMode::Manual {
+            return None;
+        }
+        if let Some(driver) = self.driver
+            && driver.multiplier > 0
+        {
+            return Some(driver.multiplier);
+        }
+        let use_profile = matches!(self.mode, GenerationMode::SmoothMotion(api)
+            if self.renderer_api(source) == Some(api));
+        Some(if use_profile { 2 } else { 1 })
+    }
+
+    fn renderer_api(&self, source: FrameSource) -> Option<u32> {
+        use FrameSource::*;
+        match source {
+            Direct3D11 | Direct3D11Dll => Some(11),
+            Direct3D12 | Direct3D12Dll | GodotD3D12 => Some(12),
+            Vulkan | VulkanLayer => Some(14),
+            DxgiProxy | DxgiInjection => self.driver.map(|d| d.api),
+            _ => None,
+        }
+    }
+
     fn clear(&mut self) {
         self.samples.clear();
         self.skip_batches = 0;
@@ -238,20 +279,46 @@ impl Session {
         self.history.lock().unwrap().reported_multiplier
     }
 
+    pub fn driver_status(&self) -> Option<DriverStatus> {
+        self.history.lock().unwrap().driver
+    }
+
+    pub fn renderer_api(&self) -> Option<u32> {
+        self.history.lock().unwrap().renderer_api(self.source)
+    }
+
+    pub fn set_generation_mode(&self, mode: GenerationMode) {
+        let mut history = self.history.lock().unwrap();
+        if history.mode != mode {
+            let before = history.automatic_multiplier(self.source);
+            history.mode = mode;
+            if before != history.automatic_multiplier(self.source)
+                && history.reported_multiplier == 0
+            {
+                history.pending_mode = true;
+                history.clear();
+            }
+        }
+    }
+
     /// Apply the connection's current state under the same lock as its samples.
     /// Return the actual request for the next exchange with the renderer.
     pub(crate) fn report(
         &self,
         acknowledged: u32,
         output: u32,
-        reported_multiplier: u32,
+        (reported_multiplier, driver): (u32, Option<DriverStatus>),
         fallback: u32,
         samples: &[Interval],
         dropped: u32,
     ) -> u32 {
         let mut history = self.history.lock().unwrap();
+        history.driver = driver;
+        history.pending_mode = false;
         let multiplier = if reported_multiplier == 0 {
-            fallback
+            history
+                .automatic_multiplier(self.source)
+                .unwrap_or(fallback)
         } else {
             reported_multiplier
         };
@@ -285,9 +352,15 @@ impl Session {
 
     pub fn read(&self, request: u32) -> Reading {
         let mut history = self.history.lock().unwrap();
-        if history.detached || history.acknowledged != base_rate(request, history.multiplier) {
+        let automatic_multiplier = history.automatic_multiplier(self.source);
+        if history.pending_mode
+            || history.detached
+            || history.acknowledged != base_rate(request, history.multiplier)
+        {
             return Reading {
                 frame_multiplier: history.reported_multiplier,
+                automatic_multiplier,
+                driver_status: history.driver,
                 ..Reading::default()
             };
         }
@@ -296,6 +369,8 @@ impl Session {
             receiving: history.last.is_some_and(|stamp| stamp.elapsed() < STALE),
             frames: history.snapshot(),
             frame_multiplier: history.reported_multiplier,
+            automatic_multiplier,
+            driver_status: history.driver,
         }
     }
 
@@ -409,24 +484,24 @@ mod tests {
         assert_eq!(base_rate(12_000, 8), 10_000);
         let s = Session::new(1, 42, "test.exe".into(), 144_000, FrameSource::Sdk);
         assert_eq!(
-            s.report(60_000, 120_000, 0, 2, &[interval(16_667)], 0),
+            s.report(60_000, 120_000, (0, None), 2, &[interval(16_667)], 0),
             60_000
         );
         assert!(s.read(120_000).receiving);
         assert_eq!(
-            s.report(60_000, 120_000, 4, 2, &[interval(16_667)], 0),
+            s.report(60_000, 120_000, (4, None), 2, &[interval(16_667)], 0),
             30_000
         );
         assert!(!s.read(120_000).applied);
         assert_eq!(s.frame_multiplier(), 4);
-        s.report(30_000, 120_000, 4, 2, &[interval(33_333)], 0);
+        s.report(30_000, 120_000, (4, None), 2, &[interval(33_333)], 0);
         let frozen = s.read(120_000);
         assert_eq!(frozen.frames.samples, [interval(33_333)]);
-        s.report(30_000, 120_000, 2, 2, &[], 0);
+        s.report(30_000, 120_000, (2, None), 2, &[], 0);
         assert_eq!(s.read(120_000).frame_multiplier, 2);
         assert_eq!(frozen.frame_multiplier, 4);
         s.set_attached(false);
-        assert_eq!(s.report(30_000, 120_000, 4, 2, &[], 0), 0);
+        assert_eq!(s.report(30_000, 120_000, (4, None), 2, &[], 0), 0);
     }
 
     #[test]
@@ -435,17 +510,17 @@ mod tests {
         s.report(
             60_000,
             60_000,
-            0,
+            (0, None),
             1,
             &[interval(16_667), interval(16_666)],
             0,
         );
         assert!(s.read(60_000).receiving);
         assert_eq!(s.read(60_000).frames.samples.len(), 2);
-        s.report(60_000, 117_000, 0, 1, &[interval(16_666)], 0);
+        s.report(60_000, 117_000, (0, None), 1, &[interval(16_666)], 0);
         assert!(!s.read(117_000).applied);
         assert!(s.read(117_000).frames.samples.is_empty());
-        s.report(117_000, 117_000, 0, 1, &[interval(8547)], 0);
+        s.report(117_000, 117_000, (0, None), 1, &[interval(8547)], 0);
         assert!(s.read(117_000).applied);
         assert_eq!(s.read(117_000).frames.samples, [interval(8547)]);
         s.clear();

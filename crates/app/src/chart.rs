@@ -1,6 +1,6 @@
 //! Right-aligned, elapsed-time plot. A slow interval gets its full horizontal
 //! duration. The axes, cursor and statistics use the same immutable snapshot.
-use crate::{state::Controller, theme::*};
+use crate::{i18n::tr, state::Controller, theme::*};
 use buttercap_controller::period_ms;
 use buttercap_ipc::FrameSnapshot;
 use eframe::egui::{
@@ -79,7 +79,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     let h = t + 30.;
     let title = words(&p, pos2(l, h), "Frame times", bold(18.), c.text);
     let (label, color) = status(model);
-    let status = p.layout_no_wrap(crate::i18n::tr(label).into(), bold(12.5), color);
+    let status = p.layout_no_wrap(tr(label).into(), bold(12.5), color);
     let chip = rect(title.right() + 13., h - 12., status.size().x + 32., 24.);
     p.rect_filled(chip, 12, c.surface.lerp_to_gamma(color, 0.10));
     p.circle_filled(chip.left_center() + vec2(12., 0.), 3.3, color);
@@ -145,7 +145,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         Kind::Bare,
         ready,
     )
-    .on_hover_text("Save the visible frame intervals  ·  Ctrl+S")
+    .on_hover_text(format!("{}  ·  Ctrl+S", tr("Export CSV")))
     .clicked()
     {
         model.export(owner);
@@ -178,9 +178,9 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
             );
         }
         let x = left + inset;
-        words(
+        clipped(
             &p,
-            pos2(x, stats.center().y - 13.),
+            rect(x, stats.center().y - 23., col - inset * 2., 20.),
             k,
             body(12.5),
             c.secondary,
@@ -265,10 +265,12 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
             pos2(xx, graph.bottom() + 17.),
             if i == 0 {
                 Align2::LEFT_CENTER
+            } else if i == 4 {
+                Align2::RIGHT_CENTER
             } else {
                 Align2::CENTER_CENTER
             },
-            label,
+            tr(label),
             body(12.),
             c.secondary,
         );
@@ -288,7 +290,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         draw_target();
         let label;
         let hint = if model.detected().is_some() {
-            "Game detected. Choose Attach to connect to this process."
+            "Click Attach to connect"
         } else if model.detached() {
             "Choose Attach to resume live control."
         } else if model.steam_waiting() {
@@ -329,7 +331,7 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         } else {
             "Launch from Play options to see live frame times."
         };
-        let text = p.layout(hint.into(), body(14.), c.text, graph.width() - 84.);
+        let text = p.layout(tr(hint).into(), body(14.), c.text, graph.width() - 84.);
         let message = Rect::from_center_size(graph.center(), text.size() + vec2(58., 16.));
         p.rect(
             message,
@@ -414,9 +416,10 @@ pub fn show(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
         );
         p.circle(point, 4., c.surface, Stroke::new(2_f32, stroke));
         let label = format!(
-            "{:.3} ms   ·   {:.3} ms wait",
+            "{:.3} ms   ·   {:.3} ms {}",
             f64::from(sample.duration_us) * 0.001,
-            f64::from(sample.wait_us) * 0.001
+            f64::from(sample.wait_us) * 0.001,
+            tr("wait")
         );
         let text = p.layout_no_wrap(label, bold(13.), c.on_selected);
         let size = text.size() + vec2(22., 10.);

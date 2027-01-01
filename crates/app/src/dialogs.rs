@@ -79,7 +79,7 @@ pub fn show(ctx: &Context, model: &mut Controller, owner: HWND) {
 }
 
 fn paragraph(p: &Painter, at: Pos2, width: f32, text: &str, color: Color32) {
-    let galley = p.layout(text.into(), body(14.), color, width);
+    let galley = p.layout(tr(text).into(), body(14.), color, width);
     p.galley(at, galley, color);
 }
 
@@ -92,20 +92,20 @@ fn guide(p: &Painter, bounds: Rect, theme: Theme) {
         (
             82.,
             Glyph::Game,
-            "Attach to a running game",
-            "Choose Attach to see running apps. Select an offline game to load ButterCap into it. Connected games use saved limits automatically. Detach releases one session until it reconnects.",
+            "Running games",
+            "Choose Attach, then an offline game. ButterCap applies its saved limit. Detach affects only this session.",
         ),
         (
             181.,
             Glyph::Settings,
-            "Adjust the cap while playing",
-            "When Live appears, choose a preset or type 10–1000 FPS with up to three decimals. Off or closing ButterCap releases the cap. Game option applies only at launch.",
+            "Edit limit",
+            "When Live, pick a preset or enter 10–1000 FPS with up to 3 decimals. Turn the limit off or close ButterCap to remove it.",
         ),
         (
             280.,
             Glyph::Trace,
-            "Try Orbit and read the graph",
-            "Use the arrow by Start demo to pick Direct3D 11 or OpenGL. Space pauses Orbit and Esc closes it. Freeze the graph and hover to inspect a CPU frame interval and wait time.",
+            "Frame times",
+            "Use the demo arrow to pick Direct3D 11 or OpenGL. Space pauses Orbit. Esc exits. Freeze the graph and hover to see CPU and wait times.",
         ),
     ] {
         icon(p, pos2(left + 16., top + y), glyph, c.trace);
@@ -120,8 +120,8 @@ fn guide(p: &Painter, bounds: Rect, theme: Theme) {
     }
     line(
         p,
-        pos2(left, top + 378.),
-        pos2(left + width, top + 378.),
+        pos2(left, top + 363.),
+        pos2(left + width, top + 363.),
         1.,
         c.edge,
     );
@@ -135,7 +135,7 @@ fn guide(p: &Painter, bounds: Rect, theme: Theme) {
     .enumerate()
     {
         let x = left + index as f32 * width / 4.;
-        let keycap = rect(x, top + 393., 53., 24.);
+        let keycap = rect(x + width / 8. - 26.5, top + 375., 53., 24.);
         p.rect(
             keycap,
             5,
@@ -144,7 +144,13 @@ fn guide(p: &Painter, bounds: Rect, theme: Theme) {
             StrokeKind::Inside,
         );
         middle(p, keycap.center(), key, bold(12.), c.text);
-        words(p, pos2(x + 61., top + 405.), label, body(12.5), c.secondary);
+        middle(
+            p,
+            pos2(x + width / 8., top + 412.),
+            label,
+            body(12.5),
+            c.secondary,
+        );
     }
     line(
         p,
@@ -156,18 +162,14 @@ fn guide(p: &Painter, bounds: Rect, theme: Theme) {
     p.text(
         pos2(left + width, top + 436.),
         Align2::RIGHT_CENTER,
-        format!("Theme  ·  {}", theme.name()),
+        format!("{}  ·  {}", tr("Theme"), tr(theme.name())),
         body(12.),
         c.secondary,
     );
     words(
         p,
         pos2(left, top + 436.),
-        concat!(
-            "ButterCap ",
-            env!("CARGO_PKG_VERSION"),
-            "     ·     MIT license"
-        ),
+        concat!("ButterCap ", env!("CARGO_PKG_VERSION"), "     ·     MIT"),
         body(12.),
         c.secondary,
     );
@@ -200,7 +202,7 @@ impl RunningEntry {
                 return Self {
                     name: game.name.clone(),
                     subtitle: format!("Steam  ·  App {}", game.id),
-                    status: "No connection  ·  Choose an EXE to save a limit".into(),
+                    status: format!("{}  ·  {}", tr("No connection"), tr("Choose EXE")),
                     tooltip: game
                         .folder
                         .as_ref()
@@ -241,11 +243,15 @@ impl RunningEntry {
                     } else if attaching {
                         "Loading ButterCap into this process…".into()
                     } else if process.redirected {
-                        "Launcher match  ·  Rendering executable".into()
+                        format!(
+                            "{}  ·  {}",
+                            tr("Launcher match"),
+                            tr("Rendering executable")
+                        )
                     } else if let Some(package) = &process.package {
-                        format!("Windows package  ·  {package}")
+                        format!("{}  ·  {package}", tr("Windows package"))
                     } else if model.has_profile(&process.path) {
-                        "Saved profile  ·  Ready to attach".into()
+                        format!("{}  ·  {}", tr("Profile"), tr("Ready to attach"))
                     } else {
                         tr("Ready to attach").into()
                     },
@@ -265,7 +271,7 @@ impl RunningEntry {
         let rate = if profile.enabled {
             format!("{} FPS", format_rate(profile.request()))
         } else {
-            "Off".to_string()
+            tr("Off").to_owned()
         };
         let mut entry = Self {
             name: title.map_or_else(|| target.title(), |game| game.name.clone()),
@@ -274,7 +280,7 @@ impl RunningEntry {
             } else {
                 "Launched by ButterCap".into()
             },
-            status: format!("No connection  ·  Saved limit {rate}"),
+            status: format!("{}  ·  {} {rate}", tr("No connection"), tr("Saved limit")),
             tooltip: target.path.display().to_string(),
             live: false,
             primary: "Profile",
@@ -293,13 +299,17 @@ impl RunningEntry {
             );
             entry.live = reading.receiving && reading.applied;
             entry.status = if !attached {
-                format!("Detached  ·  Saved limit {rate}")
+                format!("{}  ·  {} {rate}", tr("Detached"), tr("Saved limit"))
             } else if !reading.applied {
-                format!("Applying limit  ·  {rate}")
+                format!("{}  ·  {rate}", tr("Applying"))
             } else if !reading.receiving {
-                format!("Waiting for frames  ·  Limit {rate}")
+                format!("{}  ·  {} {rate}", tr("Waiting"), tr("Limit"))
             } else {
-                let n = model.effective_multiplier(&target.path, reading.frame_multiplier);
+                let n = model.effective_multiplier(
+                    &target.path,
+                    reading.frame_multiplier,
+                    reading.automatic_multiplier,
+                );
                 let unit = if n > 1 { tr("base FPS") } else { "FPS" };
                 format!(
                     "{}  ·  {:.1} {unit}  ·  {} {rate}",
@@ -407,13 +417,13 @@ fn running(ui: &mut Ui, model: &mut Controller, bounds: Rect, owner: HWND) {
     let y = bounds.top();
     let w = bounds.width() - 52.;
     let p = ui.painter().clone();
-    words(
-        &p,
-        pos2(x, y + 74.),
-        "Choose a visible game to load ButterCap and apply its saved cap.",
+    let intro = p.layout(
+        tr("Choose a visible game to load ButterCap and apply its saved cap.").into(),
         body(14.),
         c.secondary,
+        w,
     );
+    p.galley(pos2(x, y + 74. - intro.size().y / 2.), intro, c.secondary);
     let list = rect(x, y + 97., w, 276.);
     let mut choice = None;
     if model.running_games.is_empty() {
@@ -538,7 +548,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
         p.text(
             pos2(r - 15., y + 83.),
             Align2::RIGHT_CENTER,
-            format!("{}-bit", setup.bits()),
+            if setup.bits() == 64 { "x64" } else { "x86" },
             bold(13.),
             c.secondary,
         );
@@ -546,42 +556,33 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
     let running = model.running();
     let live = model.active.session.is_some();
     use LaunchMode::*;
+    const INTEGRATION: &str = "The game or its plug-in must load the ButterCap DLL.";
+    const VULKAN: &str =
+        "The game keeps its current renderer. Select Vulkan in the game for live control.";
+    const STARTUP: &str = "Changes apply at launch only. No live control or frame data.";
+    const INTEGER_FPS: &str = "Godot requires a whole FPS value.";
+    const HOOK_APIS: &str = "DirectDraw  ·  Direct3D 8–12  ·  OpenGL";
     if running {
         let (title, description) = if model.detached() {
-            (
-                "Detached from this session",
-                "You can still edit the saved limit. Choose Attach to resume control of this session. Other connected instances keep using the same profile.",
-            )
+            ("Detached", "Choose Attach to resume live control.")
         } else if live {
             (
-                "Connected to ButterCap",
-                "Adjust the limit here or on the dashboard. All attached instances of this EXE share the limit. ButterCap applies it automatically when the game reconnects.",
+                "Live",
+                "All connected instances of this EXE share the saved limit.",
             )
         } else if model.mode() == Integrated {
-            (
-                "Waiting for a ButterCap integration",
-                "The EXE is running. Only a compatible game or plug-in can supply frames in this mode. An ordinary game will keep running without a ButterCap limit.",
-            )
+            ("Waiting for renderer", INTEGRATION)
         } else if model.mode().uses_dxgi_injection() {
-            (
-                "Waiting for graphics hook",
-                "The game is running. ButterCap loaded its runtime hook into this process and is waiting for DirectDraw, Direct3D 8–12 or desktop OpenGL presentation frames.",
-            )
+            ("Waiting for renderer", HOOK_APIS)
         } else if model.mode().uses_dxgi_proxy() {
             (
-                "Waiting for DXGI proxy",
-                "The game is running. The managed dxgi.dll proxy is waiting for a Direct3D 10, 11 or 12 Present call from this process.",
+                "Waiting for renderer",
+                "dxgi.dll  ·  Direct3D 10–12  ·  Present",
             )
         } else if model.mode().live() {
-            (
-                "Waiting for Vulkan",
-                "The game is running. If the game allows it, select Vulkan in its graphics options. The dashboard will show Live when the rendering EXE presents frames.",
-            )
+            ("Waiting for renderer", VULKAN)
         } else {
-            (
-                "Game launch option",
-                "The game received a launch argument. There is no live feedback for this method. The engine may ignore the requested limit. Changes made here apply next time you launch.",
-            )
+            ("Game option", STARTUP)
         };
         words(&p, pos2(x, y + 162.), title, bold(17.), c.text);
         paragraph(&p, pos2(x, y + 187.), w, description, c.secondary);
@@ -621,18 +622,12 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
             }
         }
         if model.mode() == DxgiInjection {
-            words(
-                &p,
-                pos2(x, y + 205.),
-                "Runtime graphics injection",
-                bold(15.),
-                c.text,
-            );
+            words(&p, pos2(x, y + 205.), HOOK_APIS, bold(15.), c.text);
         } else if model.mode() == DxgiProxy {
             words(
                 &p,
                 pos2(x, y + 205.),
-                "Managed DXGI proxy",
+                "dxgi.dll  ·  DXGI Present / Present1",
                 bold(15.),
                 c.text,
             );
@@ -653,11 +648,11 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 Kind::Secondary,
                 model.setup.is_some(),
             )
-            .on_hover_text(if installed {
-                "Restore the original dxgi.dll and remove ButterCap metadata"
+            .on_hover_text(tr(if installed {
+                "Restore the original dxgi.dll and remove the proxy settings."
             } else {
-                "Copy the matching proxy beside the selected EXE; the game must be closed"
-            })
+                "Close the game first. Install dxgi.dll beside the EXE."
+            }))
             .clicked()
             {
                 if installed {
@@ -670,7 +665,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
             words(
                 &p,
                 pos2(x, y + 205.),
-                "Requires a ButterCap integration",
+                "ButterCap SDK  ·  ReShade",
                 bold(15.),
                 c.text,
             );
@@ -689,13 +684,20 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                     Kind::Secondary,
                     true,
                 )
-                .on_hover_text("Open the matching folder in this ButterCap package")
+                .on_hover_text(
+                    model
+                        .folder
+                        .join("graphics")
+                        .join(if bits == 64 { "x64" } else { "x86" })
+                        .display()
+                        .to_string(),
+                )
                 .clicked()
                     && crate::platform::show_graphics(&model.folder, bits).is_err()
                 {
-                    crate::platform::alert(
+                    crate::platform::alert(crate::i18n::native(
                         "Could not open the graphics folder. Extract the complete ButterCap ZIP.",
-                    );
+                    ));
                 }
             }
         } else {
@@ -727,42 +729,42 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 }
             }
         }
-        let detail = match model.mode() {
-            DxgiInjection => {
-                "On launch, ButterCap loads its matching hook into the selected process and paces DirectDraw, Direct3D 8–12 or desktop OpenGL presentation. Use trusted offline games that permit in-process hooks and have no anti-cheat."
-            }
-            DxgiProxy => {
-                "On launch, the selected EXE loads ButterCap's managed dxgi.dll proxy normally. It forwards the system DLL and paces DXGI Present/Present1 in that process."
-            }
-            Integrated => {
-                "The game or its plug-in must load our DLL. ButterCap starts the EXE normally. Check for Live before adjusting the cap."
-            }
-            Vulkan => {
-                "Launch using the game’s current renderer. Live control needs Vulkan. No setup or files in the game folder."
-            }
-            UnityVulkan => {
-                "Request Vulkan with -force-vulkan. Use this only for Unity builds that include Vulkan support."
-            }
-            UnrealVulkan => {
-                "Request Vulkan with -vulkan. The game must include Vulkan support and allow this startup option."
-            }
-            GodotVulkan => {
-                "Request Vulkan with --rendering-driver vulkan. The Godot project must support this renderer."
-            }
-            GodotLimit => {
-                "Use Godot’s --max-fps option for a whole-number limit. Works at startup only. No live frame data."
-            }
-            UnrealLimit => {
-                "Request t.MaxFPS at launch. Many packaged games ignore console commands. No live control or frame data."
-            }
+        let vulkan_option = "The game must support Vulkan and allow this launch option.";
+        let (detail, note) = match model.mode() {
+            DxgiInjection => (
+                "ButterCap loads a graphics hook into the game at launch.",
+                "Use only trusted offline games that allow in-process hooks and have no anti-cheat.",
+            ),
+            DxgiProxy => (
+                "The game loads the local dxgi.dll. It forwards calls to Windows and paces DXGI frames.",
+                "",
+            ),
+            Integrated => (INTEGRATION, ""),
+            Vulkan => (VULKAN, ""),
+            UnityVulkan => (vulkan_option, "-force-vulkan"),
+            UnrealVulkan => (vulkan_option, "-vulkan"),
+            GodotVulkan => (vulkan_option, "--rendering-driver vulkan"),
+            GodotLimit => (INTEGER_FPS, STARTUP),
+            UnrealLimit => ("The game may ignore t.MaxFPS.", STARTUP),
         };
-        paragraph(&p, pos2(x, y + 230.), w, detail, c.secondary);
+        let detail = if note.is_empty() {
+            tr(detail).to_owned()
+        } else if model.mode() == GodotLimit {
+            format!("--max-fps  ·  {}\n{}", tr(detail), tr(note))
+        } else {
+            format!("{}\n{}", tr(detail), tr(note))
+        };
+        paragraph(&p, pos2(x, y + 230.), w, &detail, c.secondary);
     }
     let profile = model.profile();
     let summary = if profile.enabled {
-        format!("Frame limit   ·   {} FPS", format_rate(profile.milli_fps))
+        format!(
+            "{}   ·   {} FPS",
+            tr("Frame limit"),
+            format_rate(profile.milli_fps)
+        )
     } else {
-        "Frame limit   ·   Off".to_string()
+        format!("{}   ·   {}", tr("Frame limit"), tr("Off"))
     };
     words(&p, pos2(x, y + 304.), summary, bold(15.), c.text);
     let gap = 7.;
@@ -806,26 +808,27 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 .max_rect(region.shrink2(vec2(12., 6.))),
         );
         egui::ScrollArea::vertical().show(&mut error_ui, |ui| {
-            ui.label(egui::RichText::new(message).color(c.warning));
+            ui.label(egui::RichText::new(tr(message)).color(c.warning));
         });
     } else {
-        words(
-            &p,
-            pos2(x, y + 391.),
-            "Use only in permitted offline games without anti-cheat.",
+        let warning = p.layout(
+            tr("Use only in permitted offline games without anti-cheat.").into(),
             bold(14.),
             c.warning,
+            w,
         );
+        let detail_y = (y + 385. + warning.size().y).max(y + 410.);
+        p.galley(pos2(x, y + 380.), warning, c.warning);
         paragraph(
             &p,
-            pos2(x, y + 410.),
+            pos2(x, detail_y),
             w,
             if model.steam_waiting() {
-                "Steam lists this title as running. Choose Later to save without launching another copy."
+                "Steam says the game is running. Choose Later to save without starting another copy."
             } else if disabled {
-                "Choose a limit to request when the game starts."
+                "Choose a limit for the next launch."
             } else if invalid.is_some() {
-                "This option needs a whole-number FPS value."
+                INTEGER_FPS
             } else {
                 "For a custom rate, edit the number on the dashboard."
             },
@@ -841,7 +844,11 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
         Kind::Secondary,
         model.setup.is_some(),
     )
-    .on_hover_text("Frame generation, launcher handoff and ReShade")
+    .on_hover_text(format!(
+        "{}  ·  {}  ·  ReShade",
+        tr("Frame generation"),
+        tr("Launcher")
+    ))
     .clicked()
     {
         model.open_options();
@@ -855,7 +862,7 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
         Kind::Bare,
         true,
     )
-    .on_hover_text("Release the limit and remove the saved profile. Leave the game running.")
+    .on_hover_text(tr("Remove the limit and profile without closing the game."))
     .clicked()
     {
         model.forget_game();
@@ -910,7 +917,8 @@ fn setup(ui: &mut Ui, model: &mut Controller, bounds: Rect) {
                 model.setup.is_some() && !disabled && invalid.is_none(),
             )
             .on_hover_text(format!(
-                "Start {}\n{}",
+                "{}\n{}\n{}",
+                tr("Launch game"),
                 model.active.path.display(),
                 model
                     .mode()
@@ -951,7 +959,6 @@ fn options(ui: &mut Ui, bounds: Rect, model: &mut Controller, owner: HWND) {
 
 fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
     use buttercap_controller::AddonStatus;
-    use std::path::Path;
     let c = model.theme.palette();
     ui.spacing_mut().item_spacing.y = 8.;
     ui.strong(format!(
@@ -959,11 +966,15 @@ fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
         tr("Frame generation"),
         model.active.title()
     ));
-    ui.horizontal(|ui| {
+    let auto = model.auto_generation();
+    ui.horizontal_wrapped(|ui| {
+        if ui.selectable_label(auto, tr("Auto")).clicked() {
+            model.choose_generation(true, 1);
+        }
         for n in 1..=8 {
             if ui
                 .selectable_label(
-                    model.manual_multiplier() == n,
+                    !auto && model.manual_multiplier() == n,
                     if n == 1 {
                         tr("Off").to_owned()
                     } else {
@@ -972,7 +983,7 @@ fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
                 )
                 .clicked()
             {
-                model.save_options(model.launcher().map(Path::to_owned), n);
+                model.choose_generation(false, n);
             }
         }
     });
@@ -983,12 +994,35 @@ fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
         model.multiplier(),
         format_rate(base),
         tr("base FPS"),
-        if model.reported_multiplier > 0 {
-            tr("Reported by SDK")
-        } else {
-            tr("Manual fallback")
-        }
+        model.generation_label()
     ));
+    if let Some(status) = model.driver_status {
+        let mut flags = Vec::new();
+        if status.multiplier != 0 {
+            flags.push(format!("NVAPI {}×", status.multiplier));
+        }
+        if status.dynamic {
+            flags.push("Dynamic MFG".to_owned());
+        }
+        if status.low_latency {
+            flags.push("Low Latency".to_owned());
+        }
+        if status.game_sleep {
+            flags.push("NvAPI_D3D_Sleep".to_owned());
+        }
+        if !flags.is_empty() {
+            ui.small(format!(
+                "Direct3D {}   ·   {}",
+                status.api,
+                flags.join("   ·   ")
+            ));
+        }
+    }
+    if auto {
+        ui.small(tr(
+            "Automatically use 2× when the NVIDIA profile enables Smooth Motion for this renderer.",
+        ));
+    }
     ui.small(tr("Match the game's output multiplier. SDK reports take priority. Graph and CSV show base frames."));
     if model.profile().milli_fps < model.multiplier() * 10_000 {
         ui.colored_label(
@@ -998,6 +1032,12 @@ fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
     }
     ui.separator();
     ui.strong(tr("Launcher"));
+    if ui.button(tr("Create game shortcut")).clicked() {
+        model.game_shortcut(owner);
+    }
+    ui.small(tr(
+        "Start this saved profile from a shortcut with its selected launch mode.",
+    ));
     ui.horizontal(|ui| {
         if ui.button(tr("Choose launcher")).clicked() {
             model.choose_launcher(owner);
@@ -1052,7 +1092,7 @@ fn option_controls(ui: &mut Ui, model: &mut Controller, owner: HWND) {
                 "Extract the complete ButterCap package for ReShade integration."
             }
         };
-        ui.small(note);
+        ui.small(tr(note));
     }
     if let Some(error) = &model.setup_error {
         ui.colored_label(c.warning, error);

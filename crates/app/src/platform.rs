@@ -72,16 +72,30 @@ pub fn alert(message: &str) {
 }
 
 pub fn choose_csv(owner: HWND, folder: &Path) -> io::Result<Option<PathBuf>> {
-    file_dialog(owner, true, Some(folder))
+    file_dialog(owner, true, Some(folder), None)
 }
 
 pub fn choose_exe(owner: HWND, folder: Option<&Path>) -> io::Result<Option<PathBuf>> {
-    file_dialog(owner, false, folder)
+    file_dialog(owner, false, folder, None)
 }
 
-fn file_dialog(owner: HWND, save: bool, folder: Option<&Path>) -> io::Result<Option<PathBuf>> {
+pub fn choose_shortcut(owner: HWND, game: &Path) -> io::Result<Option<PathBuf>> {
+    let mut name = game.file_stem().unwrap_or_default().to_owned();
+    name.push(" - ButterCap.lnk");
+    file_dialog(owner, true, None, Some(&name))
+}
+
+fn file_dialog(
+    owner: HWND,
+    save: bool,
+    folder: Option<&Path>,
+    shortcut: Option<&OsStr>,
+) -> io::Result<Option<PathBuf>> {
     let mut path = vec![0u16; 32768];
-    if save {
+    if let Some(name) = shortcut {
+        let name = wide(name);
+        path[..name.len()].copy_from_slice(&name);
+    } else if save {
         let mut now = windows_sys::Win32::Foundation::SYSTEMTIME::default();
         // SAFETY: Reads the local clock into a caller-owned SYSTEMTIME value.
         unsafe {
@@ -93,17 +107,27 @@ fn file_dialog(owner: HWND, save: bool, folder: Option<&Path>) -> io::Result<Opt
         ));
         path[..name.len()].copy_from_slice(&name);
     }
-    let filters = wide(if save {
+    let filters = wide(if shortcut.is_some() {
+        "Windows shortcut (*.lnk)\0*.lnk\0"
+    } else if save {
         "CSV files (*.csv)\0*.csv\0"
     } else {
         "Windows games (*.exe)\0*.exe\0"
     });
-    let title = wide(if save {
+    let title = wide(if shortcut.is_some() {
+        crate::i18n::native("Create game shortcut")
+    } else if save {
         "Export frame times"
     } else {
         "Select the game's executable"
     });
-    let ext = wide(if save { "csv" } else { "exe" });
+    let ext = wide(if shortcut.is_some() {
+        "lnk"
+    } else if save {
+        "csv"
+    } else {
+        "exe"
+    });
     let initial = folder.map(wide);
     let mut config = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -121,7 +145,9 @@ fn file_dialog(owner: HWND, save: bool, folder: Option<&Path>) -> io::Result<Opt
             | OFN_DONTADDTORECENT
             | OFN_HIDEREADONLY
             | OFN_PATHMUSTEXIST
-            | if save {
+            | if shortcut.is_some() {
+                OFN_NODEREFERENCELINKS
+            } else if save {
                 OFN_OVERWRITEPROMPT
             } else {
                 OFN_FILEMUSTEXIST

@@ -37,9 +37,9 @@ It runs without RTSS, ReShade or .NET and leaves your graphics driver settings a
 
 ## Control a game from the desktop
 
-Open **Settings** with **Ctrl+,** for global hotkeys, tray controls, window pinning, startup, XInput and language choices. **Alt+Shift+L** toggles the selected profile and **Alt+Shift+Up/Down** adjusts the rate. **Alt+Shift+B** shows or hides ButterCap.
+Open **Settings** with **Ctrl+,** for global hotkeys, tray controls, window pinning, startup, gamepad controls and language choices. **Alt+Shift+L** toggles the selected profile and **Alt+Shift+Up/Down** adjusts the rate. **Alt+Shift+B** shows or hides ButterCap. [Gamepad shortcuts](docs/Usage.md#gamepad-shortcuts) use XInput first, then Windows.Gaming.Input for supported controllers.
 
-Use [Advanced game options](docs/Usage.md#advanced-game-options) for launcher handoff, frame-generation multipliers and optional ReShade integration. Engines with a native integration can also use the [pre-input latency SDK](docs/Latency.md).
+Use [Advanced game options](docs/Usage.md#advanced-game-options) to create a Windows shortcut for a saved game, link a launcher or set a frame-generation multiplier. **Auto** can follow live NVIDIA reports on Direct3D 11 and 12 and use a matching Smooth Motion driver preference as a 2× fallback. It is opt-in per game. Integrated engines can use the [pre-input latency SDK](docs/Latency.md) to select an enabled latency provider and track changes in the generated frame count.
 
 ## Use a game
 
@@ -52,7 +52,7 @@ Use only offline games that allow your chosen method and have no anti-cheat. Com
 | Vulkan | [Live Vulkan](docs/Usage.md#live-vulkan) | Live control when launched through ButterCap |
 | [DirectDraw](docs/DirectDraw.md), Direct3D 8–12 or desktop OpenGL (WGL) | Runtime hook | Live control in compatible 32-bit and 64-bit games |
 | Direct3D 10–12 | DXGI proxy | Live control after installation and a game restart |
-| ReShade with full add-on support | [Optional add-on](docs/Usage.md#advanced-game-options) | Live control through ReShade in supported games |
+| ReShade with full add-on support | [Runtime hook or optional add-on](docs/Usage.md#advanced-game-options) | The runtime can use an already loaded Direct3D 9–12 or OpenGL ReShade proxy. Use one method per game. |
 | Godot 4.2+ or Unreal Engine | [Game option](docs/Usage.md#game-option) | Startup cap only, if the game accepts it. No live graph |
 | Your own renderer or plug-in | [Native integration](docs/Integration.md) or [Godot extension](docs/Godot.md) | Live control through the SDK or an integrated frame callback |
 

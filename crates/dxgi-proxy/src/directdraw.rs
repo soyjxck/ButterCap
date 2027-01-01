@@ -68,7 +68,7 @@ enum Operation {
 
 impl Operation {
     fn may_wait(self, flags: u32, modern: bool) -> bool {
-        // Do not pace poll/retry calls, fills or color-keyed sprites. Older
+        // Do not pace poll/retry calls, fills or compositing passes. Older
         // surface interfaces require an explicit WAIT for synchronous work.
         match self {
             Self::Flip => {
@@ -80,6 +80,20 @@ impl Operation {
                         | DDBLT_ASYNC
                         | DDBLT_COLORFILL
                         | DDBLT_DEPTHFILL
+                        | DDBLT_ALPHADEST
+                        | DDBLT_ALPHADESTCONSTOVERRIDE
+                        | DDBLT_ALPHADESTNEG
+                        | DDBLT_ALPHADESTSURFACEOVERRIDE
+                        | DDBLT_ALPHAEDGEBLEND
+                        | DDBLT_ALPHASRC
+                        | DDBLT_ALPHASRCCONSTOVERRIDE
+                        | DDBLT_ALPHASRCNEG
+                        | DDBLT_ALPHASRCSURFACEOVERRIDE
+                        | DDBLT_ZBUFFER
+                        | DDBLT_ZBUFFERDESTCONSTOVERRIDE
+                        | DDBLT_ZBUFFERDESTOVERRIDE
+                        | DDBLT_ZBUFFERSRCCONSTOVERRIDE
+                        | DDBLT_ZBUFFERSRCOVERRIDE
                         | DDBLT_KEYDEST
                         | DDBLT_KEYDESTOVERRIDE
                         | DDBLT_KEYSRC
@@ -184,7 +198,7 @@ unsafe extern "system" fn fast<const I: usize>(
     }))
 }
 
-unsafe fn offscreen() -> Option<(IDirectDraw7, IDirectDrawSurface7)> {
+unsafe fn offscreen(window: HWND) -> Option<(IDirectDraw7, IDirectDrawSurface7)> {
     let module = unsafe { system_library("ddraw.dll") }?;
     let export = unsafe { GetProcAddress(module, c"DirectDrawCreateEx".as_ptr().cast()) }?;
     // SAFETY: Load this export explicitly as required by the DirectDraw SDK.
@@ -198,7 +212,12 @@ unsafe fn offscreen() -> Option<(IDirectDraw7, IDirectDrawSurface7)> {
     // SAFETY: A successful DirectDrawCreateEx transferred a COM reference.
     // Normal cooperation allows a null window and leaves the display alone.
     let draw = unsafe { IDirectDraw7::from_raw(raw) };
-    unsafe { draw.SetCooperativeLevel(HWND::default(), DDSCL_NORMAL as u32) }.ok()?;
+    unsafe { draw.SetCooperativeLevel(window, DDSCL_NORMAL as u32) }.ok()?;
+    let surface = offscreen_surface(&draw)?;
+    Some((draw, surface))
+}
+
+fn offscreen_surface(draw: &IDirectDraw7) -> Option<IDirectDrawSurface7> {
     let mut desc = DDSURFACEDESC2 {
         dwSize: size_of::<DDSURFACEDESC2>() as u32,
         dwFlags: (DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT) as u32,
@@ -212,7 +231,7 @@ unsafe fn offscreen() -> Option<(IDirectDraw7, IDirectDrawSurface7)> {
     };
     let mut surface = None;
     unsafe { draw.CreateSurface(&mut desc, &mut surface, None) }.ok()?;
-    Some((draw, surface?))
+    surface
 }
 
 unsafe fn install_version<const I: usize>(methods: Methods) -> bool {
@@ -237,7 +256,7 @@ unsafe fn install_version<const I: usize>(methods: Methods) -> bool {
 }
 
 pub(super) unsafe fn install() -> bool {
-    let Some((_draw, surface)) = (unsafe { offscreen() }) else {
+    let Some((_draw, surface)) = (unsafe { offscreen(HWND::default()) }) else {
         return false;
     };
     macro_rules! surface_version {
@@ -267,6 +286,43 @@ pub(super) unsafe fn install() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    // Both forwarding tests exercise the callbacks directly. Serialize their
+    // use of the original-method slots and clear them even on panic.
+    struct TestMethods {
+        slots: &'static Originals,
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl TestMethods {
+        fn new(index: usize, methods: &Methods) -> Self {
+            static LOCK: Mutex<()> = Mutex::new(());
+            let guard = LOCK.lock().unwrap();
+            let slots = &ORIGINALS[index];
+            slots
+                .flip
+                .store(methods.flip as *mut c_void, Ordering::Release);
+            slots
+                .blt
+                .store(methods.blt as *mut c_void, Ordering::Release);
+            slots
+                .fast
+                .store(methods.fast as *mut c_void, Ordering::Release);
+            Self {
+                slots,
+                _guard: guard,
+            }
+        }
+    }
+
+    impl Drop for TestMethods {
+        fn drop(&mut self) {
+            self.slots.flip.store(null_mut(), Ordering::Release);
+            self.slots.blt.store(null_mut(), Ordering::Release);
+            self.slots.fast.store(null_mut(), Ordering::Release);
+        }
+    }
 
     #[test]
     fn only_primary_flips_and_primary_copies_count_as_frames() {
@@ -283,15 +339,29 @@ mod tests {
     }
 
     #[test]
-    fn explicit_async_and_nonblocking_calls_bypass_the_limiter() {
+    fn nonblocking_calls_and_compositing_bypass_the_limiter() {
         assert!(Operation::Flip.may_wait(0, true));
         assert!(!Operation::Flip.may_wait(0, false));
         assert!(Operation::Flip.may_wait(DDFLIP_WAIT as u32, false));
         assert!(!Operation::Flip.may_wait(DDFLIP_DONOTWAIT as u32, true));
         assert!(Operation::Blt.may_wait(0, true));
         assert!(Operation::Blt.may_wait(DDBLT_WAIT as u32, false));
-        for flag in [DDBLT_DONOTWAIT, DDBLT_ASYNC, DDBLT_COLORFILL, DDBLT_KEYSRC] {
-            assert!(!Operation::Blt.may_wait((DDBLT_WAIT | flag) as u32, true));
+        for flag in [
+            DDBLT_DONOTWAIT,
+            DDBLT_ASYNC,
+            DDBLT_COLORFILL,
+            DDBLT_DEPTHFILL,
+            DDBLT_KEYSRC,
+            DDBLT_KEYDESTOVERRIDE,
+            DDBLT_ALPHASRC,
+            DDBLT_ALPHADESTCONSTOVERRIDE,
+            DDBLT_ALPHAEDGEBLEND,
+            DDBLT_ZBUFFER,
+            DDBLT_ZBUFFERSRCOVERRIDE,
+        ] {
+            for modern in [false, true] {
+                assert!(!Operation::Blt.may_wait((DDBLT_WAIT | flag) as u32, modern));
+            }
         }
         assert!(Operation::BltFast.may_wait(DDBLTFAST_WAIT, false));
         assert!(!Operation::BltFast.may_wait(DDBLTFAST_DONOTWAIT | DDBLTFAST_WAIT, true));
@@ -331,16 +401,7 @@ mod tests {
             blt: blt_result,
             fast: fast_result,
         };
-        let slots = &ORIGINALS[0];
-        slots
-            .flip
-            .store(methods.flip as *mut c_void, Ordering::Release);
-        slots
-            .blt
-            .store(methods.blt as *mut c_void, Ordering::Release);
-        slots
-            .fast
-            .store(methods.fast as *mut c_void, Ordering::Release);
+        let _methods = TestMethods::new(0, &methods);
         let mut fx = DDBLTFX::default();
         let flags = 0x8800_0020;
         // All three flags include DONOTWAIT, so the callbacks neither
@@ -364,44 +425,228 @@ mod tests {
                 flags ^ 32 ^ 11
             );
         }
-        slots.flip.store(null_mut(), Ordering::Release);
-        slots.blt.store(null_mut(), Ordering::Release);
-        slots.fast.store(null_mut(), Ordering::Release);
     }
 
     #[cfg(feature = "runtime-diagnostics")]
-    #[test]
-    #[ignore = "Requires an interactive Windows DirectDraw runtime"]
-    fn offscreen_probe_reads_both_caps_layouts() {
-        let (draw, surface) = unsafe { offscreen() }.unwrap();
-        let legacy = surface.cast::<IDirectDrawSurface>().unwrap();
-        let current = unsafe { caps(surface.as_raw()) }.unwrap();
-        assert_ne!(current & DDSCAPS_OFFSCREENPLAIN as u32, 0);
-        assert_eq!(unsafe { caps(legacy.as_raw()) }, Some(current));
-        assert!(!Operation::Blt.presents(current));
-        // Borrow a primary for capability checks only. Do not draw to it.
-        let mut desc = DDSURFACEDESC2 {
-            dwSize: size_of::<DDSURFACEDESC2>() as u32,
-            dwFlags: DDSD_CAPS as u32,
-            ddsCaps: DDSCAPS2 {
-                dwCaps: DDSCAPS_PRIMARYSURFACE as u32,
+    mod real {
+        use super::*;
+        use std::ptr::null;
+        use windows::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_POPUP,
+        };
+
+        struct Window(HWND);
+
+        impl Drop for Window {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0.0) };
+            }
+        }
+
+        fn fill(surface: &IDirectDrawSurface7, rect: Option<&mut RECT>, color: u32) {
+            let mut fx = DDBLTFX {
+                dwSize: size_of::<DDBLTFX>() as u32,
+                Anonymous5: DDBLTFX_4 { dwFillColor: color },
                 ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut primary = None;
-        unsafe { draw.CreateSurface(&mut desc, &mut primary, None) }.unwrap();
-        let primary = primary.unwrap();
-        let copy = |dst: &IDirectDrawSurface7, src: &IDirectDrawSurface7| unsafe {
-            frame::<0>(
-                Operation::Blt,
-                dst.as_raw(),
-                src.as_raw(),
-                DDBLT_WAIT as u32,
-            )
-        };
-        assert!(matches!(copy(&primary, &surface), Frame::DirectDraw));
-        assert!(matches!(copy(&surface, &primary), Frame::PassThrough));
-        assert!(matches!(copy(&primary, &primary), Frame::PassThrough));
+            };
+            unsafe {
+                surface.Blt(
+                    rect.map_or(null_mut(), std::ptr::from_mut),
+                    None,
+                    null_mut(),
+                    (DDBLT_COLORFILL | DDBLT_WAIT) as u32,
+                    &mut fx,
+                )
+            }
+            .unwrap();
+        }
+
+        // Read a single byte of a black or white test pixel without assuming
+        // a particular desktop pixel size or pitch.
+        fn sample(surface: &IDirectDrawSurface7, x: i32, y: i32) -> u8 {
+            let mut rect = RECT {
+                left: x,
+                top: y,
+                right: x + 1,
+                bottom: y + 1,
+            };
+            let mut desc = DDSURFACEDESC2 {
+                dwSize: size_of::<DDSURFACEDESC2>() as u32,
+                ..Default::default()
+            };
+            unsafe {
+                surface
+                    .Lock(
+                        &mut rect,
+                        &mut desc,
+                        (DDLOCK_READONLY | DDLOCK_WAIT) as u32,
+                        HANDLE::default(),
+                    )
+                    .unwrap();
+                let value = *desc.lpSurface.cast::<u8>();
+                surface.Unlock(&mut rect).unwrap();
+                value
+            }
+        }
+
+        // The two raw pointers borrow the matching interface revision of the
+        // private source and destination. Only the destination is written.
+        unsafe fn copies<const I: usize>(
+            surface: &IDirectDrawSurface7,
+            dst: *mut c_void,
+            src: *mut c_void,
+            methods: Methods,
+        ) {
+            let _methods = TestMethods::new(I, &methods);
+            let mut source = RECT {
+                left: 1,
+                top: 2,
+                right: 3,
+                bottom: 4,
+            };
+            let mut target = RECT {
+                left: 3,
+                top: 4,
+                right: 5,
+                bottom: 6,
+            };
+            let wait = DDBLT_WAIT as u32;
+            unsafe {
+                assert_eq!(caps(dst), caps(surface.as_raw()));
+                assert!(matches!(
+                    frame::<I>(Operation::Blt, dst, src, wait),
+                    Frame::PassThrough
+                ));
+                assert!(matches!(
+                    frame::<I>(Operation::BltFast, dst, src, DDBLTFAST_WAIT),
+                    Frame::PassThrough
+                ));
+                let expected = (methods.blt)(dst, &mut target, src, &mut source, wait, null_mut());
+                expected.ok().unwrap();
+                fill(surface, None, 0);
+                assert_eq!(
+                    blt::<I>(dst, &mut target, src, &mut source, wait, null_mut()),
+                    expected
+                );
+                assert_eq!(sample(surface, 3, 4), 0xff);
+                assert_eq!(sample(surface, 4, 4), 0);
+
+                let expected = (methods.fast)(dst, 5, 1, src, &mut source, DDBLTFAST_WAIT);
+                expected.ok().unwrap();
+                fill(surface, None, 0);
+                assert_eq!(
+                    fast::<I>(dst, 5, 1, src, &mut source, DDBLTFAST_WAIT),
+                    expected
+                );
+                assert_eq!(sample(surface, 5, 1), 0xff);
+                assert_eq!(sample(surface, 5, 2), 0);
+
+                // Offscreen plain surfaces have no flip chain. Check the
+                // native failure without assuming a driver-specific HRESULT.
+                let flags = DDFLIP_WAIT as u32;
+                let expected = (methods.flip)(dst, null_mut(), flags);
+                assert!(expected.is_err());
+                assert_eq!(flip::<I>(dst, null_mut(), flags), expected);
+            }
+        }
+
+        #[test]
+        #[ignore = "Requires an interactive Windows DirectDraw runtime"]
+        fn offscreen_copies_and_read_only_primary_checks() {
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    windows::core::w!("STATIC").as_ptr(),
+                    null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    8,
+                    8,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            let window = Window(HWND(hwnd));
+            let (draw, surface) = unsafe { offscreen(window.0) }.unwrap();
+            let source = offscreen_surface(&draw).unwrap();
+            let current = unsafe { caps(surface.as_raw()) }.unwrap();
+            assert_ne!(current & DDSCAPS_OFFSCREENPLAIN as u32, 0);
+            assert!(!Operation::Blt.presents(current));
+
+            fill(&source, None, 0);
+            fill(
+                &source,
+                Some(&mut RECT {
+                    left: 1,
+                    top: 2,
+                    right: 2,
+                    bottom: 3,
+                }),
+                u32::MAX,
+            );
+
+            // Borrow a primary for capability checks only. Do not draw to it.
+            let mut desc = DDSURFACEDESC2 {
+                dwSize: size_of::<DDSURFACEDESC2>() as u32,
+                dwFlags: DDSD_CAPS as u32,
+                ddsCaps: DDSCAPS2 {
+                    dwCaps: DDSCAPS_PRIMARYSURFACE as u32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut primary = None;
+            unsafe { draw.CreateSurface(&mut desc, &mut primary, None) }.unwrap();
+            let primary = primary.unwrap();
+
+            macro_rules! check_version {
+                ($index:literal, $interface:ty) => {{
+                    let dst = surface.cast::<$interface>().unwrap();
+                    let src = source.cast::<$interface>().unwrap();
+                    let primary = primary.cast::<$interface>().unwrap();
+                    let vtable = dst.vtable();
+                    let classify = |op, from: &$interface, flags| unsafe {
+                        frame::<$index>(op, primary.as_raw(), from.as_raw(), flags)
+                    };
+                    for (op, wait) in [
+                        (Operation::Blt, DDBLT_WAIT as u32),
+                        (Operation::BltFast, DDBLTFAST_WAIT),
+                    ] {
+                        assert!(matches!(classify(op, &src, wait), Frame::DirectDraw));
+                        assert!(matches!(classify(op, &primary, wait), Frame::PassThrough));
+                    }
+                    assert_eq!(
+                        matches!(classify(Operation::Blt, &src, 0), Frame::DirectDraw),
+                        $index == 0
+                    );
+                    assert!(matches!(
+                        classify(Operation::Blt, &src, (DDBLT_WAIT | DDBLT_ALPHASRC) as u32),
+                        Frame::PassThrough
+                    ));
+                    unsafe {
+                        copies::<$index>(
+                            &surface,
+                            dst.as_raw(),
+                            src.as_raw(),
+                            Methods {
+                                flip: vtable.Flip,
+                                blt: vtable.Blt,
+                                fast: vtable.BltFast,
+                            },
+                        );
+                    }
+                }};
+            }
+            check_version!(0, IDirectDrawSurface7);
+            check_version!(1, IDirectDrawSurface);
+            check_version!(2, IDirectDrawSurface2);
+            check_version!(3, IDirectDrawSurface3);
+            check_version!(4, IDirectDrawSurface4);
+        }
     }
 }

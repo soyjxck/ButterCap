@@ -28,8 +28,10 @@ cargo xtask test
 - Vulkan loader negotiation and dispatch, surface selection and primary-chain handoff. The optional ReShade runtime checks run separately.
 - Packet layout and validation, overflow across cap changes, ten-second history at capacity, statistics and CSV.
 - [DirectDraw](DirectDraw.md) presentation filtering, surface descriptors and real Windows surfaces.
-- Frame generation reports, fallback multipliers, stale sample rejection and correction for changes in generation mode.
-- Portable settings, language dictionaries, XInput button transitions, launcher mappings, foreground selection and refusal of protected integrations.
+- Frame generation reports, fallback multipliers, stale sample rejection and correction for changes in generation mode. The Auto tests simulate changing driver readings over a real pipe, use a synthetic Smooth Motion preference, and check manual overrides and profile persistence. They do not require a particular GPU.
+- Portable settings, the 32 language dictionaries, four XInput slots, Windows.Gaming.Input and Sony mappings, disconnection and repeat handling, launcher mappings, foreground selection and refusal of protected integrations. Simulated input cannot validate hardware layouts or Bluetooth connections.
+- Windows shortcut creation and readback, profile changes and invalidated launch modes.
+- MSVC C++17 builds and runs `sdk/tests/latency.cpp` against the release C header. Test doubles cover vendor selection, the Reflex threshold and generation changes without requiring a GPU.
 - Saved launch methods, selection between two processes with the same executable and frozen CSV export after disconnection.
 - Simulated pointer and keyboard input through the real egui controls. Windows input is untouched.
 - An actual Windows pipe listener, SDK and add-on clients, controller restart, a stalled handshake and cleanup.
@@ -97,7 +99,7 @@ All four reported zero limiter wait after release. With integration disabled, ne
 
 ### Desktop checks
 
-**Desktop.** The verification build runs in a private folder. It opens Settings and Advanced, changes the frame multiplier and installs and removes the packaged add-on beside a test EXE. It checks that the local ReShade configuration stays unchanged. It launches a Vulkan renderer and an integrated Direct3D 12 renderer at 30 FPS through the controller, including a check for duplicate launches. It runs Orbit through both the Direct3D 11 and OpenGL DLLs. It captures the real UI at normal and minimum sizes, freezes the graph, exports a CSV, applies 59.94 FPS and releases the cap. It checks both game directories, child shutdown and persistence of the three profiles and the demo renderer. The shipping executable excludes this automation.
+**Desktop.** The verification build runs in a private folder. It opens Settings and Advanced, changes the frame multiplier and installs and removes the packaged add-on beside a test EXE. It checks that the local ReShade configuration stays unchanged. It launches a Vulkan renderer and an integrated Direct3D 12 renderer at 30 FPS through the controller, including a check for duplicate launches. During the Vulkan run it selects Auto, verifies the saved profile and switches to manual 2× while rendering. It checks a 15 FPS base request and confirms that the Direct3D profile is unaffected. It runs Orbit through both the Direct3D 11 and OpenGL DLLs. It captures the real UI at normal and minimum sizes, freezes the graph, exports a CSV, applies 59.94 FPS and releases the cap. It checks both game directories, child shutdown and persistence of the three profiles and the demo renderer. The shipping executable excludes this automation.
 
 ## Optional engine test
 
@@ -125,9 +127,28 @@ Packaging reads back every staged file from the Windows, source and Godot archiv
 
 To build and check a fresh copy without changing your existing portable folder or ZIPs, run `cargo xtask verify-build`. This stages a new build under `artifacts/verification/build-<timestamp>` and runs the same checks there.
 
+The Direct3D 12 x64 check also launches a saved profile with ButterCap closed and already running. Its renderer independently checks a 30 FPS base request from a 60 FPS target at 2×. This checks the multiplier calculation without generating frames.
+
 With the optional editor available, run `cargo xtask engine-package` after packaging. It checks all nine files in the Godot ZIP and runs both live extension cases from the packaged files.
 
 ## ReShade checks
+
+Run `cargo xtask compatibility` with the two ReShade DLLs described below to test the runtime with and without ReShade. It creates fresh copies of the workspace's own Direct3D 9–12 and OpenGL test renderers for x86 and x64. No ButterCap add-on is placed beside them. Each case requires the right graphics source, 60 live samples and an independent renderer reading within 5% of 30 FPS over the final 20 intervals. This catches double waits even if the controller reports the requested rate.
+
+Direct3D 11 and 12 fixtures also verify that the controller receives the actual device API from the swap chain, including with ReShade. This checks the path used by Auto without assuming that the driver generates any frames. The standalone presentation DLL and separate add-on checks require the same device identity.
+
+Select individual cases with `cargo xtask compatibility OpenGL-64 Direct3D9-32`. On systems with the matching legacy runtimes, `cargo xtask compatibility Direct3D8-32 DirectDraw-32 DirectDraw-64` checks Direct3D 8 and windowed DirectDraw without ReShade. Both legacy APIs are opt-in checks.
+
+To run the same fixtures against a fresh release ZIP, use either command below. The first runs all 20 default checks. The second selects two renderers, each with and without ReShade.
+
+```powershell
+cargo xtask verify-compatibility
+cargo xtask verify-compatibility Direct3D9-64 OpenGL-32
+```
+
+Like `verify-build`, this stages new archives under `artifacts/verification/build-<timestamp>` and compares the Windows ZIP with the staged files before using the extracted payload. The fixtures use the extracted x64 and x86 runtime hooks and the extracted 32-bit helper. Only the local test renderers are built separately. One test host runs the selected cases. Controller startup, shortcut and SDK checks remain in `verify-build`. The same optional legacy case names work here.
+
+Both compatibility commands print the run directory. Its `compatibility.txt` records the runtime directory, elapsed time and results for each completed case. For a timing failure, compare the longest interval with the other final intervals in `intervals-us.txt` (about 33,333 microseconds each at 30 FPS). For a missing session or registration, check the case's `graphics-error.txt` and `ReShade.log` when present, and the host's `verification/runtime-hook` logs under the run directory.
 
 The shipped adapters require a separate ReShade installation. Their tests use the four files `ReShade64.dll`, `ReShade64.json`, `ReShade32.dll` and `ReShade32.json` from [ReShade with full add-on support](https://reshade.me/) in `artifacts/verification/reshade`. The tested runtime was 6.9.1. Run `cargo xtask legacy` to check this separate route across Direct3D 9–12, OpenGL and Vulkan. Passing those tests does not imply standalone Direct3D or OpenGL interception.
 

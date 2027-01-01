@@ -7,8 +7,44 @@ use std::{
     ffi::c_void,
     path::Path,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// Compile as an independent C++ consumer against the actual release header.
+/// The vendor calls are test doubles so this also runs on hosted CI machines.
+pub fn adapters(root: &Path) -> Result<()> {
+    let dir = root.join("artifacts/verification").join(format!(
+        "latency-{}",
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("buttercap.h"), crate::package::HEADER)?;
+    let status = find_msvc_tools::find(crate::X64, "cl.exe")
+        .context("Install MSVC with C++17 support for the latency SDK tests")?
+        .current_dir(&dir)
+        .args([
+            "/nologo",
+            "/std:c++17",
+            "/permissive-",
+            "/EHsc",
+            "/W4",
+            "/WX",
+            "/I.",
+            "/I",
+        ])
+        .arg(root.join("sdk"))
+        .arg(root.join("sdk/tests/latency.cpp"))
+        .status()?;
+    ensure!(status.success(), "Could not compile latency adapters");
+    let status = std::process::Command::new(dir.join("latency.exe"))
+        .current_dir(&dir)
+        .status()?;
+    ensure!(
+        status.success(),
+        "Latency adapter tests failed with {status}"
+    );
+    Ok(())
+}
 
 type BeginFrame = unsafe extern "C" fn(
     *mut c_void,

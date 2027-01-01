@@ -21,6 +21,7 @@ use std::{
 };
 use windows_sys::Win32::Foundation::HWND;
 
+mod generation;
 mod options;
 mod targets;
 pub use targets::Target;
@@ -107,6 +108,9 @@ pub struct Controller {
     pub setup: Option<GameImage>,
     pub addon: Option<buttercap_controller::GameAddon>,
     pub reported_multiplier: u32,
+    automatic_multiplier: Option<u32>,
+    pub driver_status: Option<buttercap_ipc::DriverStatus>,
+    generation: generation::Preferences,
     launches: Vec<Launch>,
     attach_jobs: Vec<AttachJob>,
     pending_pid: Option<u32>,
@@ -174,6 +178,9 @@ impl Controller {
             setup: None,
             addon: None,
             reported_multiplier: 0,
+            automatic_multiplier: None,
+            driver_status: None,
+            generation: Default::default(),
             launches: vec![],
             attach_jobs: vec![],
             pending_pid: None,
@@ -506,10 +513,14 @@ impl Controller {
             self.receiving = current.receiving;
             if !self.frozen() {
                 self.reported_multiplier = current.frame_multiplier;
+                self.automatic_multiplier = current.automatic_multiplier;
+                self.driver_status = current.driver_status;
                 self.frames = current.frames;
             }
         } else {
             self.reported_multiplier = 0;
+            self.automatic_multiplier = None;
+            self.driver_status = None;
             self.applied = false;
             self.receiving = false;
         }
@@ -555,6 +566,7 @@ impl Controller {
             self.save();
         }
         if now >= self.next_refresh {
+            self.refresh_generation();
             self.track_launches();
             if let Some(demo) = self.demo.as_mut() {
                 match demo.try_wait() {
@@ -824,8 +836,8 @@ impl Controller {
         self.active.session.is_some() || self.launch_age().is_some()
     }
 
-    /// Only the explicit Launch game button calls this method. Selecting a
-    /// profile, dropping a file or restoring old settings cannot start a game.
+    /// Selecting a profile, dropping a file or restoring old settings cannot
+    /// start a game. Launch game and saved game shortcuts are explicit actions.
     pub fn launch_game(&mut self) -> Option<u32> {
         let image = self.setup.as_ref()?;
         if self.panel != Panel::Setup
@@ -848,21 +860,7 @@ impl Controller {
         if !mode.live() && request == 0 {
             return None;
         }
-        let result = image
-            .command(&self.folder, mode, request)
-            .and_then(|mut command| {
-                let mut child = command.spawn()?;
-                if mode.uses_dxgi_injection()
-                    && let Err(error) = image.inject_dxgi(child.id(), &self.folder)
-                {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(io::Error::other(format!(
-                        "Runtime graphics hook failed: {error}"
-                    )));
-                }
-                Ok(child)
-            });
+        let result = crate::shortcut::start(&self.folder, image, mode, request);
         match result {
             Ok(child) => {
                 let pid = child.id();

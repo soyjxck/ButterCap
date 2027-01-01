@@ -193,7 +193,7 @@ impl State {
             requested = stream.report(
                 report.acknowledged,
                 output,
-                report.multiplier,
+                (report.multiplier, report.driver),
                 fallback,
                 samples,
                 report.dropped,
@@ -358,6 +358,51 @@ mod tests {
             || sdk.request() == Some(60_000),
             "fallback was not restored",
         );
+
+        {
+            use crate::{DriverStatus, GenerationMode};
+            let dxgi = Client::new(0, FrameSource::DxgiInjection)?;
+            let status = |api, multiplier| {
+                Some(DriverStatus {
+                    api,
+                    multiplier,
+                    dynamic: multiplier > 2,
+                    ..Default::default()
+                })
+            };
+            dxgi.set_driver_status(status(12, 3));
+            until(|| dxgi.request() == Some(60_000), "manual control failed");
+            let session = host
+                .sessions()
+                .into_iter()
+                .find(|s| s.source == FrameSource::DxgiInjection)
+                .unwrap();
+            session.set_generation_mode(GenerationMode::SmoothMotion(12));
+            for (driver, rate) in [
+                (status(12, 3), 40_000),
+                (status(12, 4), 30_000),
+                (status(12, 1), 120_000),
+                (status(12, 0), 60_000),
+                (status(11, 0), 120_000),
+                (None, 120_000),
+            ] {
+                dxgi.set_driver_status(driver);
+                until(
+                    || {
+                        dxgi.request() == Some(rate)
+                            && session.driver_status() == driver
+                            && session.read(120_000).applied
+                    },
+                    "driver status did not update",
+                );
+                assert_eq!(sdk.request(), Some(60_000));
+            }
+            session.set_generation_mode(GenerationMode::Manual);
+            until(
+                || dxgi.request() == Some(60_000),
+                "manual fallback did not resume",
+            );
+        }
 
         // Leave an incomplete header pending at shutdown. The listener and all
         // workers must release their handles before the new instance starts.
