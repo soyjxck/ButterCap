@@ -854,7 +854,8 @@ fn nonblocking_frames_explain_a_quiet_session_and_never_hide_a_live_one() {
             client.report(0, 16_667, 0);
             app.refresh_targets();
             app.read();
-            app.receiving
+            // The first report after a pause can have no usable interval.
+            app.receiving && !app.frames.samples.is_empty()
         });
     };
     live(&mut app);

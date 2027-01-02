@@ -739,7 +739,10 @@ fn the_last_rate_is_not_shown_as_live_once_the_frames_stop() {
             std::thread::sleep(Duration::from_millis(15));
         }
     };
-    wait(&mut test, true, &|model| model.receiving);
+    // After a pause the first report restarts the connection's clock, but
+    // its interval spans the gap. FPS needs a complete interval after it.
+    let has_reading = |model: &Controller| model.receiving && !model.frames.samples.is_empty();
+    wait(&mut test, true, &has_reading);
     let live = readings(&mut test);
     assert!(live.contains("50.0 FPS") && !live.contains("Waiting"));
     wait(&mut test, false, &|model| !model.receiving);
@@ -758,7 +761,7 @@ fn the_last_rate_is_not_shown_as_live_once_the_frames_stop() {
         let period = super::limit::period_text(model, model.profile());
         assert_eq!(period, "Saved limit  ·  No frames");
     });
-    wait(&mut test, true, &|model| model.receiving);
+    wait(&mut test, true, &has_reading);
     assert!(readings(&mut test).contains("50.0 FPS"));
     assert_eq!(test.read(|app| super::target::status(&app.model).0), "Live");
 }
