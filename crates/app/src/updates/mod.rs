@@ -1,4 +1,5 @@
 mod install;
+mod lock;
 mod release;
 
 use crate::{
@@ -7,16 +8,18 @@ use crate::{
     ui::Desktop,
 };
 use anyhow::Result;
+use buttercap_controller::same_path;
 use gpui::{prelude::*, *};
 use std::{
     fs,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         OnceLock,
         mpsc::{self, Receiver, TryRecvError},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 // Only an explicit click can transfer the verified bytes to the exit path.
@@ -26,12 +29,40 @@ pub fn finish() {
     if let Some(bytes) = INSTALL.get()
         && let Err(err) = install::apply(bytes)
     {
-        crate::platform::alert(&format!("ButterCap update\n\n{err:#}"));
+        crate::platform::alert(&format!("ButterCap update\n\n{}", explain(&err)));
     }
 }
 
-pub fn recover(folder: &Path) -> Result<()> {
-    install::recover(folder)
+/// An error with each underlying cause, such as a timeout or a locked file.
+pub fn explain(error: &anyhow::Error) -> String {
+    let mut text = String::new();
+    for cause in error.chain() {
+        let cause = cause.to_string();
+        // Some errors already repeat the one that they wrap.
+        if text.contains(&cause) {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push_str(if text.ends_with(['.', ':']) {
+                " "
+            } else {
+                ". "
+            });
+        }
+        text.push_str(tr(&cause));
+    }
+    text
+}
+
+/// False if an update is still replacing this copy's files. The caller must
+/// then end without a message, because this process keeps ButterCap.exe in
+/// use. The helper opens ButterCap when it is done.
+pub fn recover(folder: &Path) -> Result<bool> {
+    let Some(_lock) = lock::Lock::take(folder, Duration::from_secs(1))? else {
+        return Ok(false);
+    };
+    install::recover(folder)?;
+    Ok(true)
 }
 
 pub fn run_worker(pid: u32) -> Result<()> {
@@ -53,9 +84,14 @@ pub struct Updates {
     pending: Option<Receiver<Result<Status>>>,
     automatic: bool,
     preference_error: bool,
+    folder: PathBuf,
+    // Cached, because the Guide is redrawn far more often than files change.
+    missing: Option<&'static str>,
+    next_check: Instant,
 }
 
 const PREFERENCE: &str = "ButterCap.updates";
+const RELEASES: &str = "https://github.com/soyjxck/buttercap/releases/latest";
 
 impl Updates {
     pub fn new(folder: &Path) -> Self {
@@ -68,8 +104,11 @@ impl Updates {
             pending: None,
             automatic,
             preference_error: false,
+            folder: folder.to_owned(),
+            missing: None,
+            next_check: Instant::now(),
         };
-        if automatic && !cfg!(any(test, feature = "verification")) && install::complete(folder) {
+        if automatic && !cfg!(any(test, feature = "verification")) {
             updates.check();
         }
         updates
@@ -100,14 +139,26 @@ impl Updates {
     }
 
     pub fn poll(&mut self) {
+        self.receive();
+        // Only an offered update needs the complete package. Notice when a
+        // missing file has been put back.
+        let now = Instant::now();
+        if self.available() && now >= self.next_check {
+            self.next_check = now + Duration::from_secs(2);
+            self.missing = install::missing(&self.folder);
+        }
+    }
+
+    fn receive(&mut self) {
         let Some(worker) = &self.pending else { return };
         self.status = match worker.try_recv() {
             Ok(Ok(status)) => status,
-            Ok(Err(error)) => Status::Failed(error.to_string()),
+            Ok(Err(error)) => Status::Failed(explain(&error)),
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Status::Failed("Update interrupted.".into()),
+            Err(TryRecvError::Disconnected) => Status::Failed(tr("Update interrupted.").into()),
         };
         self.pending = None;
+        self.next_check = Instant::now();
     }
 
     pub fn available(&self) -> bool {
@@ -122,21 +173,37 @@ impl Updates {
     }
 
     fn description(&self, busy: bool) -> (String, &'static str) {
+        let version = |text: &str, version: &str| tr(text).replace("{version}", version);
         let (text, label) = match &self.status {
             Status::Idle => ("GitHub Releases".into(), "Check for updates"),
-            Status::Checking => ("Checking GitHub Releases…".into(), "Checking…"),
-            Status::Current => ("ButterCap is up to date".into(), "Check again"),
+            Status::Checking => (tr("Checking GitHub Releases…").into(), "Checking…"),
+            Status::Current => (tr("ButterCap is up to date").into(), "Check again"),
+            Status::Available(_) | Status::Ready(..) if self.missing.is_some() => (
+                format!(
+                    "{} {}. {}",
+                    tr("An update is available, but this folder is missing"),
+                    self.missing.unwrap_or_default(),
+                    tr("Extract the full ZIP to update.")
+                ),
+                "Get full ZIP",
+            ),
             Status::Available(update) => (
-                format!("ButterCap {} is available", update.version),
+                version(
+                    "ButterCap {version} is available",
+                    &update.version.to_string(),
+                ),
                 "Download update",
             ),
-            Status::Downloading => ("Downloading and checking SHA-256…".into(), "Downloading…"),
+            Status::Downloading => (
+                tr("Downloading and checking SHA-256…").into(),
+                "Downloading…",
+            ),
             Status::Ready(_, _) if busy => (
-                "Close connected games and Orbit first".into(),
+                tr("Close connected games and Orbit first").into(),
                 "Install & restart",
             ),
-            Status::Ready(version, _) => (
-                format!("Version {version} is ready. A backup will be kept."),
+            Status::Ready(number, _) => (
+                version("Version {version} is ready. A backup will be kept.", number),
                 "Install & restart",
             ),
             Status::Failed(message) => (message.clone(), "Retry"),
@@ -144,21 +211,21 @@ impl Updates {
         (text, label)
     }
 
-    fn activate(&mut self, window: &mut Window) {
+    fn activate(&mut self, window: &mut Window, cx: &mut App) {
+        if self.available() && self.missing.is_some() {
+            cx.open_url(RELEASES);
+            return;
+        }
         match std::mem::replace(&mut self.status, Status::Idle) {
-            Status::Available(update) => self.start(Status::Downloading, move || {
-                let version = update.version.to_string();
-                let bytes = update.download()?;
-                let folder = std::env::current_exe()?;
-                let staged = tempfile::TempDir::with_prefix_in(
-                    ".buttercap-check-",
-                    folder
-                        .parent()
-                        .ok_or_else(|| anyhow::anyhow!("Missing application folder."))?,
-                )?;
-                install::unpack(&bytes, staged.path())?;
-                Ok(Status::Ready(version, bytes))
-            }),
+            Status::Available(update) => {
+                let folder = self.folder.clone();
+                self.start(Status::Downloading, move || {
+                    let version = update.version.clone();
+                    let bytes = update.download()?;
+                    install::verify(&bytes, &version, &folder)?;
+                    Ok(Status::Ready(version.to_string(), bytes))
+                })
+            }
             Status::Ready(_, bytes) => {
                 if INSTALL.set(bytes).is_ok() {
                     window.remove_window();
@@ -178,10 +245,10 @@ pub fn controls(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
     let (text, action) = updater.description(busy);
     let enabled = updater.pending.is_none()
         && (!matches!(updater.status, Status::Ready(..))
+            || updater.missing.is_some()
             || (!busy
-                && install::complete(&model.folder)
                 && std::env::current_exe()
-                    .is_ok_and(|exe| exe == model.folder.join("ButterCap.exe"))));
+                    .is_ok_and(|exe| same_path(&exe, &model.folder.join(install::APP)))));
     let color = if matches!(updater.status, Status::Failed(_)) {
         c.warning
     } else {
@@ -203,14 +270,17 @@ pub fn controls(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
                 .flex()
                 .flex_col()
                 .child(
-                    theme::label(text.clone(), 13., FontWeight::MEDIUM, color)
-                        .id("update-status")
-                        .truncate()
-                        .tooltip(hint(text, theme)),
+                    theme::readable(
+                        theme::label(&text, 13., FontWeight::MEDIUM, color).id("update-status"),
+                        text.clone(),
+                    )
+                    .line_clamp(3)
+                    .tooltip(hint(text, theme)),
                 )
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(6.))
                         .child(
@@ -229,10 +299,12 @@ pub fn controls(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
                             )
                             .px_0()
                             .gap(px(6.))
-                            .aria_label("Check on startup")
+                            .aria_label(tr("Check on startup"))
+                            .role(Role::Switch)
+                            .aria_toggled(updater.automatic.into())
                             .child(switch(updater.automatic, theme, 32.))
                             .child(theme::label(
-                                "Check on startup",
+                                tr("Check on startup"),
                                 13.,
                                 FontWeight::MEDIUM,
                                 c.text,
@@ -240,7 +312,7 @@ pub fn controls(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
                         )
                         .when(updater.preference_error, |el| {
                             el.child(theme::label(
-                                "Session only",
+                                tr("Session only"),
                                 12.,
                                 FontWeight::MEDIUM,
                                 c.warning,
@@ -255,11 +327,7 @@ pub fn controls(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
                                     tr("Release notes"),
                                     Kind::Bare,
                                     true,
-                                    |_, _, cx| {
-                                        cx.open_url(
-                                            "https://github.com/soyjxck/buttercap/releases/latest",
-                                        )
-                                    },
+                                    |_, _, cx| cx.open_url(RELEASES),
                                 )
                                 .text_size(px(13.)),
                             )
@@ -273,6 +341,37 @@ pub fn controls(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
             tr(action),
             kind,
             enabled,
-            |this, window, _| this.model.updates.activate(window),
+            |this, window, cx| this.model.updates.activate(window, cx),
         ))
+}
+
+#[cfg(test)]
+impl Updates {
+    /// Show a downloaded update without contacting GitHub.
+    pub fn offer(&mut self, version: &str) {
+        self.status = Status::Ready(version.into(), vec![]);
+        self.next_check = Instant::now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::explain;
+    use anyhow::Context as _;
+
+    #[test]
+    fn errors_keep_their_cause_without_repeating_it() {
+        let cause = std::io::Error::other("timed out");
+        let error = Err::<(), _>(cause).context("Couldn’t reach GitHub Releases.");
+        let error = error.context("Could not check: timed out").unwrap_err();
+        assert_eq!(
+            explain(&error),
+            "Could not check: timed out. Couldn’t reach GitHub Releases."
+        );
+        let error = Err::<(), _>(std::io::Error::from_raw_os_error(5))
+            .context("Could not restore Usage.md.")
+            .unwrap_err();
+        assert!(explain(&error).starts_with("Could not restore Usage.md. "));
+        assert!(explain(&error).ends_with("(os error 5)"));
+    }
 }

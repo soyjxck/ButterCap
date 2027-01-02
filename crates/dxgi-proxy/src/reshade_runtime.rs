@@ -52,8 +52,12 @@ pub(super) unsafe fn connect(addon: HMODULE) -> Option<bool> {
         // SAFETY: The module is live. Only use the documented ReShade ABI.
         let result = unsafe {
             GetProcAddress(module, c"ReShadeRegisterAddon".as_ptr().cast()).map(|_| {
-                reshade::register(addon, module, runtime_source)
-                    .is_some_and(|registration| REGISTRATION.set(registration).is_ok())
+                reshade::register(addon, module, |api| {
+                    let source = runtime_source(api)?;
+                    super::finish_startup();
+                    Some(source)
+                })
+                .is_some_and(|registration| REGISTRATION.set(registration).is_ok())
             })
         };
         // SAFETY: Balance only this worker's reference. Static registrations

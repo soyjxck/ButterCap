@@ -199,7 +199,7 @@ fn game(id: u32, libraries: &[PathBuf]) -> Game {
         {
             let folder = library.join("common").join(dir);
             if folder.is_dir() {
-                game.folder = Some(folder);
+                game.folder = Some(buttercap_controller::resolve_local_path(&folder));
                 break;
             }
         }

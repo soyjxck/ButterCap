@@ -8,7 +8,7 @@ cargo xtask runtime-demo
 
 The command writes x86 and x64 executables to `artifacts/runtime-demo`. They contain no ButterCap integration. The frame loop idles briefly to keep the demo lightweight; a runtime hook should still have headroom to apply a lower cap. Press **Esc** or close the window to exit.
 
-`ButterCapRuntimeDemo-64.exe` and `ButterCapRuntimeDemo-32.exe` accept one renderer name:
+`ButterCapRuntimeDemo-64.exe` and `ButterCapRuntimeDemo-32.exe` accept one renderer name. Opened without one, they use Direct3D 12:
 
 | Argument | Presentation API |
 | --- | --- |
@@ -32,3 +32,13 @@ Open **Running games** in ButterCap and click **Attach** on the demo's visible w
 The Vulkan demo is separate because Vulkan uses the standard loader layer, not the Direct3D/OpenGL runtime hook. Add `ButterCapVulkanDemo-64.exe` or `ButterCapVulkanDemo-32.exe` as a game in ButterCap and launch it with **Live Vulkan** to exercise that path. The copied name keeps the renderer open until **Esc** or close.
 
 The demo APIs do not represent every presentation path used by games. They cover the Windows presentation interfaces ButterCap implements. They do not install system settings, edit drivers or use anti-cheat bypasses.
+
+## Delayed first frame
+
+With ButterCap open, run this Direct3D 12 test from the project root.
+
+```powershell
+Start-Process .\artifacts\runtime-demo\ButterCapRuntimeDemo-64.exe -ArgumentList 'Direct3D12', '--delayed-frames' -WorkingDirectory .\artifacts\runtime-demo
+```
+
+Click **Attach** on the demo as soon as its window appears. It waits 12 seconds before presenting the first frame. During that pause, ButterCap should show that it is waiting for frames. No cap is active yet. Once rendering begins, look for **Live**, a measured FPS value and graph samples. The test renders for nine seconds, then exits and writes the measured intervals to `artifacts/runtime-demo/intervals-us.txt`. The startup pause is excluded from the measurements.

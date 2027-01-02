@@ -30,7 +30,7 @@
 
 </div>
 
-ButterCap is a portable frame limiter for Windows. Choose a preset or click the large FPS number to type a rate like **59.94**. The live graph shows the last ten seconds of frame times, so you can spot a hitch even when the average FPS looks steady.
+ButterCap is a portable frame limiter for 64-bit Windows 10 version 1803 or later. Choose a preset or click the large FPS number to type a rate like **59.94**. The live graph shows the last ten seconds of frame times, so you can spot a hitch even when the average FPS looks steady.
 
 It runs without RTSS, ReShade or .NET and leaves your graphics driver settings alone.
 
@@ -38,7 +38,7 @@ Choose **Theme** to change the appearance of the dashboard, dialogs, file browse
 
 ## Try it with Orbit
 
-1. Download the ZIP ending in `-win-x64.zip` from the [latest release](https://github.com/soyjxck/buttercap/releases/latest). Extract the whole folder somewhere writable and open **ButterCap.exe**.
+1. Download the ZIP ending in `-win-x64.zip` from the [latest release](https://github.com/soyjxck/buttercap/releases/latest). Extract the whole folder somewhere writable and open **ButterCap.exe**. Windows may show a publisher warning because the executable is unsigned.
 2. Open **Game profiles**, select **Orbit demo** and click **Start demo**. The arrow beside the button lets you choose Direct3D 11 or OpenGL.
 3. Select **60 FPS**. The dashed line marks the **16.67 ms** target. A spike above the line means that frame took longer.
 4. Hover over the graph to inspect a frame. **Freeze** holds the view while the demo keeps running. Press <kbd>Ctrl</kbd> + <kbd>S</kbd> to save the visible samples as CSV.
@@ -53,7 +53,7 @@ Turn off **Frame limit** to release ButterCap’s limit. Orbit still has its own
 
 Open **Settings** with **Ctrl+,** for global hotkeys, tray controls, window pinning, startup, gamepad controls and language choices. **Alt+Shift+L** toggles the selected profile and **Alt+Shift+Up/Down** adjusts the rate. **Alt+Shift+B** shows or hides ButterCap. [Gamepad shortcuts](docs/Usage.md#gamepad-shortcuts) use XInput first, then Windows.Gaming.Input for supported controllers.
 
-Use [Advanced game options](docs/Usage.md#advanced-game-options) to create a Windows shortcut for a saved game, link a launcher or set a frame-generation multiplier. **Auto** can follow live NVIDIA reports on Direct3D 11 and 12 and use a matching Smooth Motion driver preference as a 2× fallback. It is opt-in per game. Integrated engines can use the [pre-input latency SDK](docs/Latency.md) to select an enabled latency provider and track changes in the generated frame count.
+Use [Advanced game options](docs/Usage.md#advanced-game-options) to create a shortcut, link a launcher or choose how to count generated frames. **Auto** keeps the full FPS target for the DXGI proxy, DirectX runtime and Vulkan layer. For integrations that report only base frames, Auto can use NVIDIA driver readings or a matching Smooth Motion setting. Games using the [pre-input latency SDK](docs/Latency.md) can report their own multiplier.
 
 ## Use a game
 

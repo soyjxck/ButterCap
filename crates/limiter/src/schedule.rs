@@ -53,13 +53,21 @@ impl Schedule {
         self.due
     }
 
+    /// Whole ticks per frame at the current target.
+    pub(super) fn period(&self) -> i64 {
+        self.whole
+    }
+
     pub(super) fn released(&mut self, actual: i64) {
         if self.target == 0 {
             return;
         }
         // Keep the original phase through small wake-up errors. After a stall
         // start a new period so the next frame doesn't rush to catch up.
-        let slack = (self.whole / 8).min(self.hz / 1000);
+        // The Windows timer alone is often half a millisecond late. Above
+        // 240 FPS that exceeds an eighth of a period and would lower the rate.
+        let share = if self.target > 240_000 { 2 } else { 8 };
+        let slack = (self.whole / share).min(self.hz / 1000);
         if actual.saturating_sub(self.due) > slack {
             self.due = actual;
             self.fraction = 0;
@@ -153,9 +161,29 @@ mod tests {
         s.reset();
         assert_eq!(s.deadline(500_081, 60_000), 500_081);
         assert_eq!(s.deadline(500_090, 1_000_000), 500_090);
-        s.released(500_090);
-        s.released(501_216);
-        assert_eq!(s.deadline(501_216, 1_000_000), 502_216);
+    }
+
+    #[test]
+    fn short_periods_tolerate_the_timer_error() {
+        // At 6 MHz these periods are whole and a millisecond is 6000 ticks.
+        let mut s = Schedule::new(6_000_000);
+        for (fps, period, slack) in [
+            (100, 60_000, 6000),
+            (200, 30_000, 3750),
+            (240, 25_000, 3125),
+            (250, 24_000, 6000),
+            (500, 12_000, 6000),
+            (1000, 6000, 3000),
+        ] {
+            s.reset();
+            assert_eq!(s.deadline(0, fps * 1000), 0);
+            s.released(0);
+            s.released(period + slack);
+            assert_eq!(s.deadline(0, fps * 1000), 2 * period, "{fps} FPS");
+            let late = 2 * period + slack + 1;
+            s.released(late);
+            assert_eq!(s.deadline(0, fps * 1000), late + period, "{fps} FPS");
+        }
     }
 
     #[test]

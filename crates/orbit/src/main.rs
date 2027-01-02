@@ -37,6 +37,7 @@ const CEILING: u32 = 144_000;
 thread_local! {
     static PAUSED: Cell<bool> = const { Cell::new(false) };
     static REDRAW: Cell<bool> = const { Cell::new(true) };
+    static INTERRUPTED: Cell<bool> = const { Cell::new(false) };
     static THEME: Cell<Theme> = const { Cell::new(Theme::ButterYellow) };
 }
 
@@ -116,6 +117,9 @@ unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         WM_PAINT | WM_SIZE => REDRAW.set(true),
+        // Windows runs its own loop while the user moves the window or has a
+        // menu open. No frame was drawn, so the gap is not a frame time.
+        WM_EXITSIZEMOVE | WM_EXITMENULOOP => INTERRUPTED.set(true),
         WM_ERASEBKGND => return LRESULT(1),
         _ => {}
     }
@@ -291,7 +295,7 @@ impl Renderer {
     }
 }
 
-fn run(parent: Option<&Parent>, gl: bool, theme: Option<Theme>) -> Result<()> {
+fn run(parent: Option<&Parent>, gl: bool, theme: Option<Theme>, started: &mut bool) -> Result<()> {
     let exe = std::env::current_exe().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
     let folder = exe.parent().ok_or_else(|| Error::from_hresult(E_FAIL))?;
     let window = Window::new(parent)?;
@@ -327,6 +331,10 @@ fn run(parent: Option<&Parent>, gl: bool, theme: Option<Theme>) -> Result<()> {
                 continue;
             }
         }
+        if INTERRUPTED.take() {
+            renderer.reset();
+            last = Instant::now();
+        }
         let now = Instant::now();
         if !PAUSED.get() {
             elapsed += (now - last).as_secs_f64();
@@ -338,6 +346,7 @@ fn run(parent: Option<&Parent>, gl: bool, theme: Option<Theme>) -> Result<()> {
             // timer fails, stop the demo before presenting unbounded frames.
             return Err(Error::new(E_FAIL, "Frame timer unavailable"));
         }
+        *started = true;
     }
 }
 
@@ -365,15 +374,28 @@ fn main() -> ExitCode {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let Ok((gl, theme, parent)) = options(std::env::args_os().skip(1)) else {
-        return ExitCode::FAILURE;
+    let (gl, theme, parent) = match options(std::env::args_os().skip(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            // A controller that has just closed needs no message about it.
+            if !std::env::args_os().any(|arg| arg == "--beside") {
+                let text = format!("Orbit could not start. Open it without options.\n{error}");
+                appearance::alert("ButterCap demo", &text);
+            }
+            return ExitCode::FAILURE;
+        }
     };
-    if let Err(error) = run(parent.as_ref(), gl, theme) {
+    let mut started = false;
+    if let Err(error) = run(parent.as_ref(), gl, theme, &mut started) {
         // A parent controller reports a failed child exit itself.
         if parent.is_none() {
-            let text = format!(
-                "Orbit could not start. Check the matching graphics DLL and renderer.\n{error}"
-            );
+            let text = if started {
+                format!("Orbit stopped unexpectedly.\n{error}")
+            } else {
+                format!(
+                    "Orbit could not start. Check the matching graphics DLL and renderer.\n{error}"
+                )
+            };
             appearance::alert("ButterCap demo", &text);
         }
         return ExitCode::FAILURE;
@@ -399,6 +421,19 @@ mod tests {
         assert!(parse(&["--theme"]).is_err());
         assert!(parse(&["--theme", "0"]).is_err());
         assert!(parse(&["--theme", "--beside"]).is_err());
+    }
+
+    #[test]
+    fn time_in_a_window_move_or_menu_is_not_measured_as_a_frame() {
+        // SAFETY: Neither message uses its arguments, and no window exists.
+        let send = |message| unsafe {
+            window_proc(HWND::default(), message, WPARAM(0), LPARAM(0));
+            INTERRUPTED.take()
+        };
+        assert!(send(WM_EXITSIZEMOVE));
+        assert!(send(WM_EXITMENULOOP));
+        assert!(!send(WM_ENTERSIZEMOVE));
+        assert!(!send(WM_PAINT));
     }
 
     #[test]

@@ -2,9 +2,8 @@
 use super::{Desktop, Layout};
 use crate::{
     i18n::tr,
-    shell::Action,
     state::Controller,
-    theme::{Glyph, Kind, PRESETS, button, glyph, hint, label, switch},
+    theme::{Glyph, Kind, PRESETS, button, glyph, hint, label, readable, switch},
 };
 use buttercap_controller::{Profile, format_rate, period_ms};
 use gpui::{prelude::*, *};
@@ -17,7 +16,7 @@ pub(super) struct HeldStep {
     repeated: bool,
 }
 
-fn period_text(model: &Controller, profile: Profile) -> String {
+pub(super) fn period_text(model: &Controller, profile: Profile) -> String {
     let (_, ceiling) = model.graph_limits();
     // A frozen chart retains its ceiling while the live request can still change.
     let effective = Profile {
@@ -27,6 +26,10 @@ fn period_text(model: &Controller, profile: Profile) -> String {
     .effective(ceiling);
     match (effective, profile.enabled) {
         _ if model.detached() => format!("{}  ·  {}", tr("Detached"), tr("Edit limit")),
+        _ if super::target::connection_hint(model).is_some() => {
+            format!("{}  ·  {}", tr("Saved limit"), tr("No frames"))
+        }
+        _ if model.detected().is_some() => tr("Ready to attach").into(),
         (_, true) if model.multiplier() > 1 => format!(
             "{}×  ·  {} {}  ·  {:.2} ms",
             model.multiplier(),
@@ -144,10 +147,7 @@ impl Desktop {
             .font_weight(FontWeight::BOLD)
             .tooltip(hint(hint_text, theme));
             if selected {
-                key = key
-                    .bg(rgb(c.selected))
-                    .text_color(rgb(c.on_selected))
-                    .border_color(rgb(c.selected));
+                key = key.bg(rgb(c.selected)).text_color(rgb(c.on_selected));
             } else {
                 key = key.bg(rgb(c.canvas));
             }
@@ -172,7 +172,26 @@ impl Desktop {
             "",
             Kind::Bare,
             true,
-            |this, _, _| this.apply_action(Action::ToggleLimit),
+            |this, _, _| {
+                let pressed = this.pressed.take();
+                let shown = pressed.unwrap_or(this.model.profile().enabled);
+                // A quick tap arrives before the number field lost its focus.
+                this.model.commit_edit(false);
+                this.model.set(Profile {
+                    enabled: !shown,
+                    ..this.model.profile()
+                });
+            },
+        )
+        // Pressing the switch leaves the number field. That applies a typed
+        // rate and turns the limit on, so keep what the switch showed.
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, _| this.pressed = Some(profile.enabled)),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.pressed = None),
         )
         .aria_label(tr("Toggle limit").to_owned())
         .role(Role::Switch)
@@ -219,19 +238,24 @@ impl Desktop {
 
         content = content.child(self.presets(layout, profile, cx)).child(
             layout.row(0.872, 36. * scale).child(
-                label(tr(&msg), 27. * scale, FontWeight::NORMAL, c.text)
-                    .id("period")
-                    .truncate()
-                    .tooltip(hint(tr(&msg), theme)),
+                readable(
+                    label(tr(&msg), 27. * scale, FontWeight::NORMAL, c.text).id("period"),
+                    tr(&msg).to_owned(),
+                )
+                .truncate()
+                .tooltip(hint(tr(&msg), theme)),
             ),
         );
         if let Some(issue) = model.issue() {
             content = content.child(
-                layout.row(0.947, 24.).child(
-                    label(tr(&issue), 13., FontWeight::SEMIBOLD, c.warning)
-                        .id("notice")
-                        .truncate()
-                        .tooltip(hint(tr(&issue), theme)),
+                layout.row(0.947, 34.).child(
+                    readable(
+                        label(tr(&issue), 13., FontWeight::SEMIBOLD, c.warning).id("notice"),
+                        tr(&issue).to_owned(),
+                    )
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .tooltip(hint(tr(&issue), theme)),
                 ),
             );
         }

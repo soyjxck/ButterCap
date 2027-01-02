@@ -59,13 +59,20 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn requested(dir: &Path) -> bool {
+        env::args_os().nth(1).as_deref() == Some("--verify".as_ref())
+            && dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("desktop-"))
+            && dir
+                .parent()
+                .is_some_and(|parent| parent.ends_with("artifacts/verification"))
+    }
+
     pub fn start() -> Option<Self> {
         let dir = env::current_exe().ok()?.parent()?.to_owned();
-        if env::args_os().nth(1)? != "--verify"
-            || !dir.file_name()?.to_str()?.starts_with("desktop-")
-            || dir.parent()?.file_name()? != "verification"
-            || dir.parent()?.parent()?.file_name()? != "artifacts"
-        {
+        if !Self::requested(&dir) {
             return None;
         }
         let file = fs::File::create_new(dir.join("report.txt")).ok()?;
@@ -142,7 +149,11 @@ impl Run {
             };
             let mut name = format!("{:?}", self.stage);
             if let Some(panel) = panel {
-                ensure!(model.panel == panel, "{name} panel closed unexpectedly");
+                ensure!(
+                    model.panel == panel,
+                    "{name} expected panel {panel:?}, found {:?}",
+                    model.panel
+                );
                 match model.theme {
                     Theme::ButterYellow => {}
                     Theme::Dark => name.push_str("Dark"),
@@ -251,7 +262,7 @@ impl Run {
                     model.choose_mode(LaunchMode::Vulkan);
                     self.renderer = Some(
                         model
-                            .launch_game()
+                            .launch_fixture()
                             .context("Failed to launch our Vulkan renderer")?,
                     );
                     ensure!(model.launch_game().is_none());
@@ -312,7 +323,7 @@ impl Run {
                 Stage::Integrated => {
                     self.directx = Some(
                         model
-                            .launch_game()
+                            .launch_fixture()
                             .context("The integrated D3D12 renderer must launch")?,
                     );
                     Stage::DirectX

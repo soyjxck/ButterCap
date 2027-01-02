@@ -93,8 +93,17 @@ pub fn run(title: &str, render: impl FnOnce(HWND) -> TestResult) -> ExitCode {
     }
 }
 
-pub fn frames(window: HWND, mut present: impl FnMut(f32) -> TestResult) -> TestResult {
-    if runtime_demo() {
+pub fn frames(window: HWND, present: impl FnMut(f32) -> TestResult) -> TestResult {
+    frames_after(window, Duration::ZERO, present)
+}
+
+/// A delayed run always records a bounded sample, including in a renamed demo.
+pub fn frames_after(
+    window: HWND,
+    startup_delay: Duration,
+    mut present: impl FnMut(f32) -> TestResult,
+) -> TestResult {
+    if startup_delay.is_zero() && runtime_demo() {
         let mut count = 0usize;
         loop {
             unsafe {
@@ -130,8 +139,9 @@ pub fn frames(window: HWND, mut present: impl FnMut(f32) -> TestResult) -> TestR
     };
     let max_frames = seconds as usize * 110;
     let mut timestamps = Vec::with_capacity(max_frames);
-    let start = Instant::now();
-    'render: while timestamps.len() < max_frames && start.elapsed() < Duration::from_secs(seconds) {
+    let ready = Instant::now() + startup_delay;
+    let end = ready + Duration::from_secs(seconds);
+    'render: while timestamps.len() < max_frames && Instant::now() < end {
         unsafe {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -146,6 +156,10 @@ pub fn frames(window: HWND, mut present: impl FnMut(f32) -> TestResult) -> TestR
             }
         }
         std::thread::sleep(Duration::from_millis(10));
+        // Keep processing close and Escape while the renderer is idle.
+        if Instant::now() < ready {
+            continue;
+        }
         let cycle = timestamps.len() % 120;
         present(cycle.min(120 - cycle) as f32 / 60.)?;
         timestamps.push(Instant::now());

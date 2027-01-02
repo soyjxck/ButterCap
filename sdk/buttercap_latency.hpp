@@ -14,38 +14,79 @@ struct Generation {
 };
 
 namespace detail {
-constexpr uint32_t interval_us(uint32_t base, uint32_t game_us) noexcept {
-    const auto us = base ? (1000000000u + base / 2) / base : 0;
+constexpr uint32_t checked(uint32_t frames) noexcept {
+    return frames <= 8 ? frames : 0;
+}
+
+// The rate of shown frames in milli-FPS, or zero if the multiplier is unknown.
+constexpr uint64_t shown_rate(uint32_t base, uint32_t multiplier) noexcept {
+    return uint64_t{base} * checked(multiplier);
+}
+
+// The vendor limit, per shown frame. XeLL counts generated frames and Reflex
+// appears to. If a vendor counts rendered frames instead, this limit is only
+// looser and ButterCap's timer still holds the base rate. With an unknown
+// multiplier any limit could be too low, so keep the game's own.
+// Round up. A vendor that is a fraction faster would drift ahead of the timer
+// and end up doing none of the waiting.
+constexpr uint32_t interval_us(uint32_t base, uint32_t multiplier, uint32_t game_us) noexcept {
+    const auto shown = shown_rate(base, multiplier);
+    const auto us = shown ? static_cast<uint32_t>((999999999u + shown) / shown) : 0;
     return us > game_us ? us : game_us;
 }
 
+// A vendor can report success without waiting, or count frames differently.
+// Never claim the cap was handled: ButterCap's timer then waits out whatever
+// is left until the base-rate deadline, which is nothing after a full wait.
 template<class Sleep>
 inline uint32_t begin(fp_context* clock, uint32_t multiplier, Sleep sleep) noexcept {
     struct Callback {
         static int32_t __cdecl invoke(void* user, uint32_t rate) noexcept {
-            return (*static_cast<Sleep*>(user))(rate) ? 1 : 0;
+            (*static_cast<Sleep*>(user))(rate);
+            return 0;
         }
     };
     return fp_begin_frame(clock, multiplier, &Callback::invoke, &sleep);
 }
 
-// Cache successful updates only. Settings changes are expensive on some
-// renderers and XeLL requires a GPU idle boundary for each one.
-struct Interval {
-    uint32_t applied = UINT32_MAX;
-
+// The limit last accepted by the vendor. Changes are expensive on some
+// renderers and XeLL requires a GPU idle boundary for each one. A dropped
+// frame, or a new multiplier the controller has not answered yet, moves the
+// limit only briefly. Let it settle first. ButterCap's timer holds the cap
+// meanwhile.
+class Limit {
+    static constexpr uint32_t none = UINT32_MAX;
+    static constexpr int32_t settle_us = 300'000;
+    static constexpr int32_t retry_us = 1'000'000;
+    uint32_t applied = none;
+    uint32_t loosest = none;
+    int32_t waited = 0; // negative after a failed update
+public:
     template<class Set>
-    bool update(uint32_t us, Set set) noexcept {
-        if (applied == us) return true;
-        if (!set()) return false;
-        applied = us;
-        return true;
+    void update(uint32_t us, uint32_t rate, Set set) noexcept {
+        // Apply the first limit and a release at once.
+        const bool immediate = waited >= 0 && (!rate || applied == none);
+        if (!immediate) {
+            // The controller rounds each base rate, so one output target can
+            // differ by a microsecond between multipliers.
+            if (us + 1 == applied || us == applied + 1) us = applied;
+            if (us == applied && !waited) return;
+            // A capped frame takes at least its base interval, so counting
+            // those needs no clock. Assume 10 ms without a cap.
+            waited += rate ? static_cast<int32_t>(1000000000u / rate) : 10'000;
+            // Use the loosest recent limit. One that is too low would lower
+            // the frame rate, which the timer cannot correct.
+            if (waited > settle_us / 2 && us < loosest) loosest = us;
+            if (waited < settle_us) return;
+            us = loosest;
+        }
+        waited = 0;
+        loosest = none;
+        if (us == applied) return;
+        if (set(us)) applied = us;
+        else waited = -retry_us;
     }
 };
-
-constexpr uint32_t checked(uint32_t frames) noexcept {
-    return frames <= 8 ? frames : 0;
-}
 
 enum class Provider { reflex, xell, anti_lag };
 
@@ -57,19 +98,21 @@ constexpr bool compatible(Generator source, Provider provider) noexcept {
     return true;
 }
 
+// In order of preference. A disabled provider, or one this GPU does not
+// support, may still owe the game a pass-through sleep/marker.
+enum class State { ready, disabled, unsupported, missing };
+
 // Provider descriptors live only until the synchronous begin_frame call.
-// A disabled provider may still owe the game a pass-through sleep/marker.
 template<class Call>
 struct Candidate {
     Provider provider;
-    bool available;
-    bool enabled;
+    State state;
     Call call;
 };
 
 template<class Call>
-inline auto candidate(Provider provider, bool available, bool enabled, Call call) {
-    return Candidate<Call>{provider, available, enabled, call};
+inline auto candidate(Provider provider, State state, Call call) {
+    return Candidate<Call>{provider, state, call};
 }
 } // namespace detail
 
@@ -79,14 +122,19 @@ inline auto candidate(Provider provider, bool available, bool enabled, Call call
 template<class... Candidates>
 inline uint32_t begin_frame(fp_context* clock, Generation generation,
                             const Candidates&... candidates) noexcept {
-    uint32_t rate = 0;
-    const auto use = [&](const auto& choice, bool enabled) {
-        if (!choice.available || choice.enabled != enabled ||
-            !detail::compatible(generation.source, choice.provider)) return false;
-        rate = choice.call(clock, generation);
-        return true;
-    };
-    if ((use(candidates, true) || ...) || (use(candidates, false) || ...)) return rate;
+    // An empty pack makes the condition constant, which VS 2022 warns about.
+    if constexpr (sizeof...(Candidates) > 0) {
+        using detail::State;
+        uint32_t rate = 0;
+        const auto use = [&](const auto& choice, State state) {
+            if (choice.state != state ||
+                !detail::compatible(generation.source, choice.provider)) return false;
+            rate = choice.call(clock, generation);
+            return true;
+        };
+        for (const auto state : {State::ready, State::disabled, State::unsupported})
+            if ((use(candidates, state) || ...)) return rate;
+    }
     return fp_begin_frame(clock, generation.multiplier, nullptr, nullptr);
 }
 
@@ -109,13 +157,29 @@ constexpr Generation fsr3_generation(const FsrConfig& settings) noexcept {
 // instead of a separate slReflexSleep call on the simulation thread.
 class Reflex {
     sl::ReflexOptions game;
-    detail::Interval interval;
+    detail::Limit limit;
+    uint32_t until_check = 0;
+    bool supported = false;
 public:
     explicit Reflex(const sl::ReflexOptions& original) : game(original) {}
     const sl::ReflexOptions& settings() const noexcept { return game; }
     void configure(const sl::ReflexOptions& original) {
         game = original;
-        interval = {};
+        limit = {};
+        until_check = 0;
+    }
+
+    // Streamline accepts every call on a GPU without Reflex, and after the
+    // driver's sleep has failed. Its state tells them apart. Call this once
+    // per frame. It reads the state again every 60 calls, as it can change.
+    bool available() noexcept {
+        if (!until_check) {
+            until_check = 60;
+            sl::ReflexState state{};
+            supported = slReflexGetState(state) == sl::Result::eOk && state.lowLatencyAvailable;
+        }
+        --until_check;
+        return supported;
     }
 
     uint32_t begin_frame(fp_context* clock, uint32_t multiplier,
@@ -128,23 +192,28 @@ public:
         return detail::begin(clock, generation.multiplier, [&](uint32_t rate) {
             // Fixed DLSS FG favours the driver at low base rates. Streamline
             // recommends the Reflex limiter for Dynamic MFG at every rate.
-            const bool fixed_fg = generation.source == Generator::dlss &&
-                                  generation.multiplier > 1;
+            // Don't look at the count, which falls to 1 for a dropped frame.
+            const bool fixed_fg = generation.source == Generator::dlss;
             const bool driver = enabled && (!fixed_fg || rate < 50'000);
-            auto options = game;
-            const auto required = detail::interval_us(rate, game.frameLimitUs);
-            if (driver) options.frameLimitUs = required;
-            const bool set = interval.update(options.frameLimitUs, [&] {
+            const auto wanted = driver
+                ? detail::interval_us(rate, generation.multiplier, game.frameLimitUs)
+                : game.frameLimitUs;
+            limit.update(wanted, rate, [&](uint32_t us) {
+                auto options = game;
+                options.frameLimitUs = us;
                 return slReflexSetOptions(options) == sl::Result::eOk;
             });
-            const auto result = slReflexSleep(token);
-            return set && result == sl::Result::eOk && options.frameLimitUs >= required;
+            slReflexSleep(token);
         });
     }
 };
 
 inline auto reflex(Reflex* adapter, const sl::FrameToken* token, bool enabled) noexcept {
-    return detail::candidate(detail::Provider::reflex, adapter && token, enabled,
+    using detail::State;
+    const auto state = !adapter || !token ? State::missing
+        : !adapter->available() ? State::unsupported
+        : enabled ? State::ready : State::disabled;
+    return detail::candidate(detail::Provider::reflex, state,
         [=](fp_context* clock, Generation generation) {
             return adapter->pace(clock, generation, *token, enabled);
         });
@@ -197,14 +266,14 @@ inline Generation sample_dlss(const Viewport& viewport, const Options& options) 
 class XeLL {
     xell_context_handle_t context;
     xell_sleep_params_t game;
-    detail::Interval interval;
+    detail::Limit limit;
 public:
     XeLL(xell_context_handle_t handle, xell_sleep_params_t original)
         : context(handle), game(original) {}
     const xell_sleep_params_t& settings() const noexcept { return game; }
     void configure(xell_sleep_params_t original) {
         game = original;
-        interval = {};
+        limit = {};
     }
 
     // wait_idle must return true only after GPU work has completed.
@@ -218,15 +287,16 @@ public:
     uint32_t pace(fp_context* clock, uint32_t multiplier, uint32_t frame_id,
                   WaitIdle& wait_idle, bool enabled) noexcept {
         return detail::begin(clock, multiplier, [&](uint32_t rate) {
-            if (!context) return false;
-            auto options = game;
-            const auto required = detail::interval_us(rate, game.minimumIntervalUs);
-            if (enabled) options.minimumIntervalUs = required;
-            const bool set = interval.update(options.minimumIntervalUs, [&] {
+            if (!context) return;
+            const auto wanted = enabled
+                ? detail::interval_us(rate, multiplier, game.minimumIntervalUs)
+                : game.minimumIntervalUs;
+            limit.update(wanted, rate, [&](uint32_t us) {
+                auto options = game;
+                options.minimumIntervalUs = us;
                 return wait_idle() && xellSetSleepMode(context, &options) == XELL_RESULT_SUCCESS;
             });
-            const auto result = xellSleep(context, frame_id);
-            return set && result == XELL_RESULT_SUCCESS && options.minimumIntervalUs >= required;
+            xellSleep(context, frame_id);
         });
     }
     bool available() const noexcept { return context != nullptr; }
@@ -234,7 +304,10 @@ public:
 
 template<class WaitIdle>
 inline auto xell(XeLL* adapter, uint32_t frame_id, WaitIdle wait_idle, bool enabled) {
-    return detail::candidate(detail::Provider::xell, adapter && adapter->available(), enabled,
+    using detail::State;
+    const auto state = !adapter || !adapter->available() ? State::missing
+        : enabled ? State::ready : State::disabled;
+    return detail::candidate(detail::Provider::xell, state,
         [=](fp_context* clock, Generation generation) {
             return adapter->pace(clock, generation.multiplier, frame_id, wait_idle, enabled);
         });
@@ -263,25 +336,30 @@ inline uint32_t xess_multiplier(xefg_swapchain_handle_t swap) noexcept {
 
 #ifdef BUTTERCAP_ANTILAG2
 // Accepts AMD::AntiLag2DX11::Context or AMD::AntiLag2DX12::Context.
-// Keep the game's own integral cap when lower. For fractional requests,
-// the SDK timer supplies the remaining delay after the Anti-Lag call.
+// AMD accepts whole FPS only and does not say whether generated frames count,
+// so it gets the limit for shown frames. ButterCap's timer covers the rest.
+// Keep the game's own cap when lower.
 template<class AmdContext>
 inline uint32_t anti_lag_frame(fp_context* clock, uint32_t multiplier,
                                AmdContext& context, bool enabled,
                                uint32_t game_fps = 0) noexcept {
     return detail::begin(clock, multiplier, [&](uint32_t rate) {
-        const bool integral = (rate % 1000) == 0;
-        const auto requested_fps = enabled && integral ? rate / 1000 : 0;
+        const auto shown = detail::shown_rate(rate, multiplier);
+        const auto requested_fps = enabled && shown % 1000 == 0
+            ? static_cast<uint32_t>(shown / 1000) : 0;
         const auto limit = game_fps && (!requested_fps || game_fps < requested_fps)
             ? game_fps : requested_fps;
         // Argument-dependent lookup selects the correct SDK namespace.
-        return Update(&context, enabled, limit) == S_OK && enabled && integral;
+        Update(&context, enabled, limit);
     });
 }
 
 template<class AmdContext>
 inline auto anti_lag(AmdContext* context, bool enabled, uint32_t game_fps = 0) noexcept {
-    return detail::candidate(detail::Provider::anti_lag, context != nullptr, enabled,
+    using detail::State;
+    const auto state = !context ? State::missing
+        : enabled ? State::ready : State::disabled;
+    return detail::candidate(detail::Provider::anti_lag, state,
         [=](fp_context* clock, Generation generation) {
             return anti_lag_frame(clock, generation.multiplier, *context, enabled, game_fps);
         });

@@ -1,4 +1,5 @@
 /artifacts/
+/.claude/worktrees/
 /target/
 /out/
 /.vs/

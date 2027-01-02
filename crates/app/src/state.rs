@@ -1,12 +1,14 @@
 use crate::{
+    i18n::tr,
     picker::Picker,
     running::{Row, SteamStatus},
 };
 use appearance::Theme;
 use buttercap_controller::{
-    Book, GameImage, LaunchMode, MAX, MIN, Profile, format_rate, same_path,
+    Book, GameImage, LaunchMode, MAX, MIN, Profile, ProtectionWarning, format_rate,
+    resolve_local_path, same_path,
 };
-use buttercap_ipc::{FrameSnapshot, FrameSource, Host, Session};
+use buttercap_ipc::{FrameSnapshot, FrameSource, Host, RuntimeConnection, Session};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -23,10 +25,13 @@ mod capture;
 mod generation;
 mod options;
 mod orbit;
+mod proxy_checks;
 mod targets;
 pub use targets::Target;
 
 const PROFILE_SAVE_DELAY: Duration = Duration::from_millis(400);
+// Backup tools and virus scanners can hold profiles.json for a moment.
+const PROFILE_SAVE_RETRY: Duration = Duration::from_secs(2);
 
 fn session_mode(source: FrameSource) -> LaunchMode {
     match source {
@@ -52,13 +57,38 @@ fn ensure_attach_profile(book: &mut Book, path: &Path, mode: LaunchMode) -> io::
     Ok(true)
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+fn launch_failure(error: &io::Error) -> String {
+    format!("{} {}", tr("Couldn’t launch."), tr(&error.to_string()))
+}
+
+// Windows protects a game that runs as administrator from a standard user.
+// The 32-bit helper only passes on text, so look for the code printed in it.
+fn explain_denied(error: io::Error) -> io::Error {
+    if error.to_string().contains("(os error 5)") {
+        io::Error::other("Windows denied access. The game may be running as administrator.")
+    } else {
+        error
+    }
+}
+
+// The notice has little room. Give the reason first and only name the EXE.
+fn attach_failure(reason: &str, game: &Path) -> String {
+    format!(
+        "{}\n{}  ·  {}",
+        tr(reason),
+        tr("Couldn’t attach"),
+        game.file_name().unwrap_or_default().to_string_lossy()
+    )
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Panel {
     Main,
     Settings,
     Options,
     Guide,
     Running,
+    Blocked(ProtectionWarning),
     Setup,
 }
 
@@ -68,13 +98,21 @@ struct Launch {
     mode: LaunchMode,
     request: u32,
     started: Instant,
+    // The startup channel can report a game that never sends a frame.
+    reported: bool,
     connected: bool,
+}
+
+struct LaunchJob {
+    path: PathBuf,
+    started: Instant,
+    result: Receiver<io::Result<Launch>>,
 }
 
 struct AttachJob {
     pid: u32,
     path: PathBuf,
-    result: Option<Receiver<Result<(), String>>>,
+    result: Option<Receiver<io::Result<()>>>,
     deadline: Instant,
     started: Instant,
 }
@@ -109,15 +147,30 @@ pub struct Controller {
     pub panel: Panel,
     pub picker: Option<Picker>,
     pub setup: Option<GameImage>,
+    proxy: Option<buttercap_controller::DxgiProxyState>,
     pub addon: Option<buttercap_controller::GameAddon>,
+    pub addon_error: Option<String>,
     pub reported_multiplier: u32,
     automatic_multiplier: Option<u32>,
     pub driver_status: Option<buttercap_ipc::DriverStatus>,
     generation: generation::Preferences,
+    proxy_checks: proxy_checks::Checks,
     launches: Vec<Launch>,
+    launch_jobs: Vec<LaunchJob>,
     attach_jobs: Vec<AttachJob>,
+    // Startup connections without a frame session, and the processes that
+    // went on to present frames ButterCap must not delay.
+    runtimes: Vec<RuntimeConnection>,
+    nonblocking: Vec<u32>,
+    attach_timeouts: Vec<(u32, PathBuf)>,
     pending_pid: Option<u32>,
+    // Processes chosen by hand. A late connection from one of them must not
+    // take the dashboard back after the user has moved on to Orbit.
+    picked: Vec<u32>,
+    // Whether the game was running when Game setup was last put together.
+    setup_running: bool,
     pub setup_error: Option<String>,
+    pub setup_note: Option<String>,
     pub demo: Option<Child>,
     pub stopping: bool,
     book: Book,
@@ -180,15 +233,25 @@ impl Controller {
             panel: Panel::Main,
             picker: None,
             setup: None,
+            proxy: None,
             addon: None,
+            addon_error: None,
             reported_multiplier: 0,
             automatic_multiplier: None,
             driver_status: None,
             generation: Default::default(),
+            proxy_checks: Default::default(),
             launches: vec![],
+            launch_jobs: vec![],
             attach_jobs: vec![],
+            runtimes: vec![],
+            nonblocking: vec![],
+            attach_timeouts: vec![],
             pending_pid: None,
+            picked: vec![],
+            setup_running: false,
             setup_error: None,
+            setup_note: None,
             demo: None,
             stopping: false,
             dirty: None,
@@ -218,8 +281,9 @@ impl Controller {
                 .or_else(|| self.frozen.as_ref().map(|capture| capture.source))
                 .or_else(|| self.detected().map(|_| FrameSource::DxgiInjection));
             let mode = source
-                .filter(|_| !self.active.demo && !self.has_profile(path))
-                .map(session_mode);
+                .map(session_mode)
+                .or_else(|| self.active_runtime().map(|_| self.mode()))
+                .filter(|_| !self.active.demo && !self.has_profile(path));
             if self.book.set(path, next).is_err()
                 || mode.is_some_and(|mode| self.book.set_launch_mode(path, mode).is_err())
             {
@@ -270,18 +334,25 @@ impl Controller {
 
     fn save(&mut self) {
         self.dirty = None;
-        if !self.book.read_only() {
-            self.save_error = self
-                .book
-                .save()
-                .err()
-                .map(|_| "Couldn’t save profiles.json. Use a writable folder.".into());
+        if self.book.read_only() {
+            return;
+        }
+        // Windows reports a file in use and a protected folder the same way.
+        self.save_error = self.book.save().err().map(|_| {
+            "Couldn’t save profiles.json. It may be in use or in a read-only folder. Trying again…"
+                .into()
+        });
+        if self.save_error.is_some() {
+            self.dirty = Some(Instant::now() + PROFILE_SAVE_RETRY);
         }
     }
     pub fn inform(&mut self, message: impl Into<String>) {
         self.notice = Some((message.into(), Instant::now() + Duration::from_secs(6)));
     }
     pub fn issue(&self) -> Option<String> {
+        if let Some(message) = self.proxy_warning() {
+            return Some(tr(message).to_owned());
+        }
         self.host
             .error()
             .or_else(|| {
@@ -307,7 +378,11 @@ impl Controller {
     pub fn update_busy(&self) -> bool {
         self.demo.is_some()
             || !self.launches.is_empty()
+            || !self.launch_jobs.is_empty()
             || !self.attach_jobs.is_empty()
+            // The hook DLL can stay loaded in a game that never answered.
+            || !self.attach_timeouts.is_empty()
+            || !self.host.runtimes().is_empty()
             || !self.host.sessions().is_empty()
     }
 
@@ -331,10 +406,7 @@ impl Controller {
     }
 
     pub fn steam_waiting(&self) -> bool {
-        !self.active.demo
-            && self.active.session.is_none()
-            && self.launch_age().is_none()
-            && self.steam.title_for(&self.active.path).is_some()
+        !self.active.demo && !self.running() && self.steam.title_for(&self.active.path).is_some()
     }
 
     /// A session ID belongs to one connection for this host's lifetime. A new
@@ -393,14 +465,52 @@ impl Controller {
         self.attach_jobs.iter().any(|job| job.pid == pid)
     }
 
+    pub fn launched(&self, path: &Path) -> bool {
+        self.launches.iter().any(|game| same_path(&game.path, path)) || self.starting(path)
+    }
+
+    pub fn starting(&self, path: &Path) -> bool {
+        self.launch_jobs
+            .iter()
+            .any(|job| same_path(&job.path, path))
+    }
+
     pub fn attach_waiting(&self, pid: u32) -> bool {
         self.attach_jobs
             .iter()
             .any(|job| job.pid == pid && job.result.is_none())
     }
 
+    fn attach_error(&mut self, error: io::Error, game: &Path) {
+        if let Some(reason) = error
+            .get_ref()
+            .and_then(|err| err.downcast_ref::<ProtectionWarning>())
+        {
+            // Keep the reason visible even if Running games covered the dashboard.
+            self.panel = Panel::Blocked(*reason);
+            return;
+        }
+        let message = attach_failure(&error.to_string(), game);
+        match self.panel {
+            Panel::Running => self.close_panel(),
+            // Game setup covers the notice as well, but has its own place for it.
+            Panel::Setup if same_path(game, &self.active.path) => {
+                self.setup_game();
+                self.setup_error = Some(message.clone());
+            }
+            _ => {}
+        }
+        self.inform(message);
+    }
+
     pub fn attach_process(&mut self, process: &crate::running::Process) {
-        if self.attaching(process.pid)
+        if self.starting(&process.path)
+            || self.attaching(process.pid)
+            || self
+                .host
+                .runtimes()
+                .iter()
+                .any(|runtime| runtime.pid == process.pid)
             || self
                 .host
                 .sessions()
@@ -409,21 +519,27 @@ impl Controller {
         {
             return;
         }
+        self.attach_timeouts
+            .retain(|(pid, path)| *pid != process.pid || !same_path(path, &process.path));
         let image = match GameImage::inspect(&process.path) {
             Ok(image) => image,
             Err(error) => {
-                self.inform(format!("Cannot attach to this application. {error}"));
+                self.attach_error(error, &process.path);
                 return;
             }
         };
         if let Err(e) = buttercap_controller::check_game(image.image()) {
-            self.close_panel();
-            self.inform(format!("Cannot attach. {e}"));
+            self.attach_error(e, image.image());
+            return;
+        }
+        if let Err(error) = buttercap_controller::check_standard_user() {
+            self.attach_error(error, image.image());
             return;
         }
         if ensure_attach_profile(&mut self.book, image.image(), LaunchMode::DxgiInjection).is_err()
         {
-            self.inform("Couldn’t save this game profile.");
+            let error = io::Error::other("Couldn’t save this game profile.");
+            self.attach_error(error, image.image());
             return;
         }
         let profile = self.book.get(image.image());
@@ -442,8 +558,7 @@ impl Controller {
             .name(format!("Attach to game {pid}"))
             .spawn(move || {
                 let result = GameImage::inspect(&worker_path)
-                    .and_then(|selected| selected.inject_dxgi(pid, &folder))
-                    .map_err(|error| error.to_string());
+                    .and_then(|selected| selected.inject_dxgi(pid, &folder));
                 let _ = sender.send(result);
             });
         match spawn {
@@ -457,7 +572,7 @@ impl Controller {
                     started: Instant::now(),
                 });
             }
-            Err(error) => self.inform(format!("Couldn’t start game attachment. {error}")),
+            Err(error) => self.attach_error(error, &path),
         }
         self.steam.refresh();
     }
@@ -465,7 +580,12 @@ impl Controller {
     fn follow_attachment(&mut self, path: &Path, pid: u32) {
         self.waiting_demo = false;
         self.pending_pid = Some(pid);
-        self.book.remember(path);
+        if !self.picked.contains(&pid) {
+            self.picked.push(pid);
+        }
+        if self.book.remember(path) {
+            self.schedule_save();
+        }
         // A live copy of this EXE may already have a different graph.
         self.use_target(Target {
             path: path.to_owned(),
@@ -474,22 +594,33 @@ impl Controller {
         });
     }
 
+    // The window list can lose a game for a moment while it changes its
+    // display mode. Ask Windows before telling the user that it has closed.
+    fn closed_before_connecting(&self, job: &AttachJob) -> bool {
+        self.steam.ready
+            && !self
+                .running_games
+                .iter()
+                .any(|row| matches!(row, Row::Process(app) if app.pid == job.pid))
+            && GameImage::inspect(&job.path)
+                .and_then(|game| game.is_running())
+                .is_ok_and(|running| !running)
+    }
+
     fn poll_attach_jobs(&mut self, sessions: &[Arc<Session>]) {
         let mut index = 0;
         while index < self.attach_jobs.len() {
-            let pid = self.attach_jobs[index].pid;
-            if sessions.iter().any(|session| {
-                session.pid == pid && same_path(&session.image_path, &self.attach_jobs[index].path)
-            }) {
+            let job = &self.attach_jobs[index];
+            if self.runtime_status(job.pid, &job.path).is_some()
+                || sessions.iter().any(|session| {
+                    session.pid == job.pid && same_path(&session.image_path, &job.path)
+                })
+            {
                 self.attach_jobs.swap_remove(index);
                 self.steam.refresh();
                 continue;
             }
-            let result = self.attach_jobs[index]
-                .result
-                .as_ref()
-                .map(Receiver::try_recv);
-            match result {
+            match job.result.as_ref().map(Receiver::try_recv) {
                 Some(Ok(Ok(()))) => {
                     let job = &mut self.attach_jobs[index];
                     job.result = None;
@@ -498,21 +629,19 @@ impl Controller {
                 }
                 Some(Ok(Err(error))) => {
                     let job = self.attach_jobs.swap_remove(index);
-                    self.inform(format!(
-                        "Couldn’t attach to {}. {error}",
-                        job.path.display()
-                    ));
+                    self.attach_error(explain_denied(error), &job.path);
                 }
                 Some(Err(mpsc::TryRecvError::Disconnected)) => {
                     self.attach_jobs.swap_remove(index);
                     self.inform("The game attachment worker ended unexpectedly.");
                 }
-                None if Instant::now() >= self.attach_jobs[index].deadline => {
+                None if self.closed_before_connecting(job) => {
+                    self.attach_jobs.swap_remove(index);
+                    self.inform("The game closed before it connected.");
+                }
+                None if Instant::now() >= job.deadline => {
                     let job = self.attach_jobs.swap_remove(index);
-                    self.inform(format!(
-                        "ButterCap loaded into {} but the game reported no frame connection.",
-                        job.path.display()
-                    ));
+                    self.attach_timeouts.push((job.pid, job.path));
                 }
                 Some(Err(mpsc::TryRecvError::Empty)) | None => index += 1,
             }
@@ -529,9 +658,14 @@ impl Controller {
             self.refresh_generation();
             self.track_launches();
             self.poll_demo();
-            if !editing && !matches!(self.panel, Panel::Setup | Panel::Options) {
+            if !editing {
                 self.steam.update();
                 self.refresh_targets();
+            }
+            // Game setup can ask for the game to be closed. Return to the launch
+            // methods once it has, and run the checks that were skipped before.
+            if self.panel == Panel::Setup && self.setup_running != self.running() {
+                self.setup_game();
             }
             if !minimized {
                 self.read();
@@ -550,6 +684,12 @@ impl Controller {
             .saturating_duration_since(now)
     }
     pub fn add_game(&mut self, path: &Path) {
+        let Ok(image) = GameImage::inspect(path) else {
+            self.inform("Choose the game’s local 32-bit or 64-bit EXE.");
+            return;
+        };
+        // Match the game's identity after following a local folder junction.
+        let path = image.image();
         let live_mode = if !self.has_profile(path) {
             self.host
                 .sessions()
@@ -559,9 +699,10 @@ impl Controller {
         } else {
             None
         };
-        if GameImage::inspect(path).is_err()
-            || same_path(&self.folder.join("ButterCap.exe"), path)
-            || self.book.select_game(path).is_err()
+        if same_path(
+            &resolve_local_path(&self.folder.join("ButterCap.exe")),
+            path,
+        ) || self.book.select_game(path).is_err()
         {
             self.inform("Choose the game’s local 32-bit or 64-bit EXE.");
             return;
@@ -603,41 +744,77 @@ impl Controller {
             self.schedule_save();
         }
         self.panel = Panel::Setup;
+        self.setup_running = self.running();
         self.setup = GameImage::inspect(&self.active.path).ok();
+        self.setup_note = None;
+        // Drawing the panel never reads the disk. Look while the game runs
+        // too, because it can close with the panel still open.
+        let proxy = self
+            .setup
+            .as_ref()
+            .filter(|_| {
+                self.mode().uses_dxgi_proxy()
+                    || self.book.launch_mode(&self.active.path).uses_dxgi_proxy()
+            })
+            .map(|game| game.dxgi_proxy_state(&self.folder));
+        self.proxy = match &proxy {
+            Some(Ok(state)) => Some(*state),
+            _ => None,
+        };
         self.setup_error = match &self.setup {
             None => Some("Couldn’t read the game EXE. Check the path and permissions.".into()),
             Some(game) if !self.running() && self.mode().uses_vulkan() => {
                 game.check_layer(&self.folder).err().map(|e| e.to_string())
             }
-            Some(game) if !self.running() && self.mode().uses_dxgi_proxy() => {
-                match game.dxgi_proxy_state(&self.folder) {
-                    Ok(buttercap_controller::DxgiProxyState::Installed) => None,
-                    Ok(buttercap_controller::DxgiProxyState::NotInstalled) => {
-                        Some("Install the managed DXGI proxy for this EXE before launching.".into())
-                    }
-                    Err(error) => Some(error.to_string()),
-                }
-            }
+            Some(_) if !self.running() && self.mode().uses_dxgi_proxy() => match proxy {
+                Some(Ok(state)) if state.installed() => None,
+                Some(Err(error)) => Some(error.to_string()),
+                _ => Some("Install the managed DXGI proxy for this EXE before launching.".into()),
+            },
             Some(_) => None,
         };
     }
 
-    pub fn dxgi_proxy_state(&self) -> io::Result<buttercap_controller::DxgiProxyState> {
-        self.setup
-            .as_ref()
-            .ok_or_else(|| io::Error::other("No game is selected."))?
-            .dxgi_proxy_state(&self.folder)
+    /// What `setup_game` found beside the selected game. `None` also covers a
+    /// folder that it couldn't read, which `setup_error` explains.
+    pub fn dxgi_proxy_state(&self) -> Option<buttercap_controller::DxgiProxyState> {
+        self.proxy
     }
 
     pub fn install_dxgi_proxy(&mut self) {
+        use buttercap_controller::DxgiProxyState;
         let Some(image) = self.setup.clone() else {
             self.inform("Choose a game EXE first.");
             return;
         };
-        match image.install_dxgi_proxy(&self.folder) {
-            Ok(()) => {
-                self.setup_game();
-                self.inform("DXGI proxy installed. It will apply on the next launch.");
+        let before = self.proxy;
+        // A mod may have been installed while this panel was open. Review a
+        // changed state before allowing a click to replace anyone else's file.
+        if !image
+            .dxgi_proxy_state(&self.folder)
+            .is_ok_and(|current| Some(current) == before)
+        {
+            self.setup_game();
+            if self.proxy.is_some() {
+                self.setup_error = Some(
+                    tr("The game files changed. Review the proxy settings and try again.").into(),
+                );
+            }
+            return;
+        }
+        let result = image.install_dxgi_proxy(&self.folder);
+        // A failed change can leave another state behind as well.
+        self.setup_game();
+        match result {
+            Ok(kept) => {
+                let message = if before == Some(DxgiProxyState::Outdated) {
+                    "DXGI proxy updated. It will apply on the next launch."
+                } else if before.is_some_and(DxgiProxyState::replaces) {
+                    "DXGI proxy installed. The other dxgi.dll stays off until you choose Remove proxy."
+                } else {
+                    "DXGI proxy installed. It will apply on the next launch."
+                };
+                self.show_result(message, kept.as_deref());
             }
             Err(error) => self.setup_error = Some(error.to_string()),
         }
@@ -648,17 +825,36 @@ impl Controller {
             self.inform("Choose a game EXE first.");
             return;
         };
-        match image.remove_dxgi_proxy(&self.folder) {
-            Ok(()) => {
-                self.setup_game();
-                self.inform("DXGI proxy removed and the original dxgi.dll restored.");
+        let result = image.remove_dxgi_proxy(&self.folder);
+        self.setup_game();
+        match result {
+            Ok(removal) => {
+                let message = if removal.restored {
+                    "DXGI proxy removed and the original dxgi.dll restored."
+                } else {
+                    "DXGI proxy removed."
+                };
+                self.show_result(message, removal.kept.as_deref());
             }
             Err(error) => self.setup_error = Some(error.to_string()),
         }
     }
 
+    /// Show a result in the open panel, and on the dashboard if it closes soon.
+    /// `kept` is a file from an older version that was renamed, not deleted.
+    fn show_result(&mut self, message: &str, kept: Option<&Path>) {
+        use crate::i18n::tr;
+        let mut text = tr(message).to_owned();
+        if let Some(name) = kept.and_then(Path::file_name) {
+            let note = tr("The old file was kept as {name}.");
+            text = format!("{text} {}", note.replace("{name}", &name.to_string_lossy()));
+        }
+        self.inform(text.clone());
+        self.setup_note = Some(text);
+    }
+
     pub fn mode(&self) -> LaunchMode {
-        if self.pending_pid.is_some() {
+        if self.pending_pid.is_some_and(|pid| self.attaching(pid)) {
             return LaunchMode::DxgiInjection;
         }
         if let Some(session) = self.active.session.as_ref() {
@@ -667,11 +863,19 @@ impl Controller {
         if self.active.demo {
             return LaunchMode::Integrated;
         }
-        self.launches
+        let mode = self
+            .launches
             .iter()
             .find(|l| same_path(&l.path, &self.active.path))
             .map(|l| l.mode)
-            .unwrap_or_else(|| self.book.launch_mode(&self.active.path))
+            .unwrap_or_else(|| self.book.launch_mode(&self.active.path));
+        // The startup channel is shared by Attach and the managed proxy.
+        // Keep the configured proxy mode until the renderer identifies itself.
+        if !mode.uses_dxgi_proxy() && self.active_runtime().is_some() {
+            LaunchMode::DxgiInjection
+        } else {
+            mode
+        }
     }
 
     pub fn choose_mode(&mut self, mode: LaunchMode) {
@@ -698,6 +902,12 @@ impl Controller {
             .find(|l| same_path(&l.path, &self.active.path))
             .map(|l| l.started.elapsed())
             .or_else(|| {
+                self.launch_jobs
+                    .iter()
+                    .find(|job| same_path(&job.path, &self.active.path))
+                    .map(|job| job.started.elapsed())
+            })
+            .or_else(|| {
                 self.attach_jobs
                     .iter()
                     .find(|job| same_path(&job.path, &self.active.path))
@@ -706,20 +916,32 @@ impl Controller {
     }
 
     pub fn running(&self) -> bool {
-        // Steam activity is title-wide and can be stale. Only a live session
-        // or our own launch establishes that this particular EXE is running.
-        self.active.session.is_some() || self.launch_age().is_some()
+        // A runtime can confirm its process before the first frame arrives.
+        self.active.session.is_some()
+            || self.launch_age().is_some()
+            || self
+                .runtimes
+                .iter()
+                .any(|runtime| same_path(&runtime.image_path, &self.active.path))
     }
 
     /// Selecting a profile, dropping a file or restoring old settings cannot
     /// start a game. Launch game and saved game shortcuts are explicit actions.
-    pub fn launch_game(&mut self) -> Option<u32> {
+    pub fn launch_game(&mut self) -> Option<()> {
         let image = self.setup.as_ref()?;
         if self.panel != Panel::Setup
             || self.active.demo
             || self.running()
             || !same_path(image.image(), &self.active.path)
-            || same_path(image.image(), &self.folder.join("ButterCap.exe"))
+            || same_path(
+                image.image(),
+                &resolve_local_path(&self.folder.join("ButterCap.exe")),
+            )
+            || self
+                .host
+                .runtimes()
+                .iter()
+                .any(|r| same_path(&r.image_path, image.image()))
             || self
                 .host
                 .sessions()
@@ -730,54 +952,116 @@ impl Controller {
                 Some("Already connected or unavailable. Check the selected game.".into());
             return None;
         }
+        // A copy that never connected is missing from the lists above.
+        match image.is_running() {
+            Ok(false) => {}
+            Ok(true) => {
+                self.setup_error =
+                    Some("The game is already running. Use Running games instead.".into());
+                return None;
+            }
+            Err(error) => {
+                self.setup_error = Some(launch_failure(&error));
+                return None;
+            }
+        }
         let mode = self.mode();
         let request = self.base_request();
         if !mode.live() && request == 0 {
             return None;
         }
-        let result = crate::shortcut::start(&self.folder, image, mode, request);
+        let path = image.image().to_owned();
+        let started = Instant::now();
+        let image = image.clone();
+        let folder = self.folder.clone();
+        let launch = move || {
+            let child = crate::shortcut::start(&folder, &image, mode, request)?;
+            Ok(Launch {
+                path: image.image().to_owned(),
+                child,
+                mode,
+                request,
+                started,
+                reported: false,
+                connected: false,
+            })
+        };
+        // Runtime startup can take seconds. Never block the dashboard or its
+        // hotkeys while waiting. The pending job counts as a running game.
+        let result = if mode.uses_dxgi_injection() {
+            let (tx, result) = mpsc::channel();
+            thread::Builder::new()
+                .name("ButterCap game launch".into())
+                .spawn(move || {
+                    let _ = tx.send(launch());
+                })
+                .map(|_| {
+                    self.launch_jobs.push(LaunchJob {
+                        path,
+                        started,
+                        result,
+                    })
+                })
+        } else {
+            launch().map(|game| self.launches.push(game))
+        };
         match result {
-            Ok(child) => {
-                let pid = child.id();
-                self.launches.push(Launch {
-                    path: image.image().to_owned(),
-                    child,
-                    mode,
-                    request,
-                    started: Instant::now(),
-                    connected: false,
-                });
+            Ok(()) => {
                 self.close_panel();
                 self.next_refresh = Instant::now();
-                Some(pid)
+                Some(())
             }
             Err(e) => {
-                self.setup_error = Some(format!("Couldn’t launch. {e}"));
+                self.setup_error = Some(launch_failure(&e));
                 None
             }
         }
     }
 
     fn track_launches(&mut self) {
+        let mut index = 0;
+        while index < self.launch_jobs.len() {
+            let result = match self.launch_jobs[index].result.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => {
+                    index += 1;
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Err(io::Error::other("Game launch interrupted."))
+                }
+            };
+            let job = self.launch_jobs.swap_remove(index);
+            match result {
+                Ok(game) => self.launches.push(game),
+                Err(error) => self.attach_error(error, &job.path),
+            }
+        }
         if self.launches.is_empty() {
             return;
         }
         let sessions = self.host.sessions();
+        let runtimes = self.host.runtimes();
         let mut note = None;
         self.launches.retain_mut(|game| {
             game.connected |= sessions
                 .iter()
                 .any(|s| s.pid == game.child.id() && same_path(&game.path, &s.image_path));
+            game.reported |= runtimes
+                .iter()
+                .any(|r| r.pid == game.child.id() && same_path(&game.path, &r.image_path));
             let status = game.child.try_wait();
             if matches!(status, Ok(None)) {
                 return true;
             }
             if same_path(&game.path, &self.active.path) {
                 if game.mode.live() && !game.connected {
-                    note = Some(if game.mode == LaunchMode::Integrated {
+                    note = Some(if game.reported {
+                        "ButterCap connected, but the game closed without sending any frames."
+                    } else if game.mode == LaunchMode::Integrated {
                         "No frames received. This mode requires a ButterCap integration."
                     } else if game.mode == LaunchMode::DxgiInjection {
-                        "No runtime-hook frames received. Check whether the game uses DirectDraw, Direct3D 8–12 or desktop OpenGL and whether the hook was blocked."
+                        "No runtime-hook frames received. The game may use another renderer or have blocked the hook."
                     } else if game.mode == LaunchMode::DxgiProxy {
                         "No DXGI frames received. Confirm the game uses Direct3D 10, 11 or 12 and the proxy is beside the rendering EXE."
                     } else {
@@ -792,6 +1076,16 @@ impl Controller {
         if let Some(message) = note {
             self.inform(message);
         }
+    }
+
+    #[cfg(feature = "verification")]
+    pub fn launch_fixture(&mut self) -> Option<u32> {
+        // The Vulkan and SDK fixtures return the child immediately.
+        self.launch_game()?;
+        self.launches
+            .last()
+            .filter(|game| same_path(&game.path, &self.active.path))
+            .map(|game| game.child.id())
     }
 
     #[cfg(feature = "verification")]
@@ -814,21 +1108,31 @@ impl Controller {
     }
     pub fn close_panel(&mut self) {
         self.addon = None;
+        self.addon_error = None;
         self.panel = Panel::Main;
         self.setup = None;
+        self.proxy = None;
         self.setup_error = None;
+        self.setup_note = None;
         self.next_refresh = Instant::now();
     }
 }
 
 impl Drop for Controller {
     fn drop(&mut self) {
-        if self.dirty.is_some() {
+        self.request_demo_close();
+        // This is the last chance to keep an edit, so outwait a brief lock.
+        for delay in [0, 100, 300, 600] {
+            if self.dirty.is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(delay));
             self.save();
         }
-        self.request_demo_close();
     }
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub use tests::start_game;

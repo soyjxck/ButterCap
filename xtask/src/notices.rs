@@ -9,6 +9,36 @@ use std::{
     process::Command,
 };
 
+const ACCESSKIT: &[&str] = &[
+    include_str!("../../third_party/licenses/accesskit-MIT.txt"),
+    include_str!("../../third_party/licenses/accesskit-chromium.txt"),
+];
+const ANES: &[&str] = &[include_str!("../../third_party/licenses/anes-MIT.txt")];
+const LYON: &[&str] = &[include_str!("../../third_party/licenses/lyon-MIT.txt")];
+const PLOTTERS: &[&str] = &[include_str!("../../third_party/licenses/plotters-MIT.txt")];
+const PROFILING: &[&str] = &[include_str!("../../third_party/licenses/profiling-MIT.txt")];
+const SEAHASH: &[&str] = &[include_str!("../../third_party/licenses/seahash-MIT.txt")];
+const TAFFY: &[&str] = &[include_str!("../../third_party/licenses/taffy-MIT.txt")];
+
+// Crates published without their license text. The exact version is part of
+// the key, so an updated crate needs a new look at its upstream license.
+// third_party/licenses/README.md records where each text comes from.
+const SUPPLIED: &[(&str, &str, &[&str])] = &[
+    ("accesskit", "0.25.2", ACCESSKIT),
+    ("accesskit_consumer", "0.39.3", ACCESSKIT),
+    ("accesskit_windows", "0.35.3", ACCESSKIT),
+    ("anes", "0.1.6", ANES),
+    ("lyon_geom", "1.0.20", LYON),
+    ("lyon_path", "1.0.19", LYON),
+    ("plotters", "0.3.7", PLOTTERS),
+    ("plotters-backend", "0.3.7", PLOTTERS),
+    ("plotters-svg", "0.3.7", PLOTTERS),
+    ("profiling", "1.0.18", PROFILING),
+    ("profiling-procmacros", "1.0.18", PROFILING),
+    ("seahash", "4.1.0", SEAHASH),
+    ("taffy", "0.16.1", TAFFY),
+];
+
 // The fork URL and revision in Cargo's source ID can differ from the
 // package's upstream repository metadata. Keep the tag as a readable label
 // and link to the exact checkout, without Cargo query syntax or local paths.
@@ -74,6 +104,39 @@ fn license_body(body: &str) -> Option<&str> {
     }
 }
 
+/// Every text that applies to one package. A package without any is an error,
+/// because most licenses require their text to accompany the binaries.
+fn license_texts(
+    name: &str,
+    version: &str,
+    files: impl IntoIterator<Item = PathBuf>,
+) -> Result<BTreeSet<String>> {
+    let mut texts = BTreeSet::new();
+    for file in files {
+        if !file.is_file() {
+            continue;
+        }
+        let body = fs::read_to_string(&file)
+            .with_context(|| format!("Cannot read license for {name} {version}"))?;
+        texts.insert(body);
+    }
+    for (_, _, supplied) in SUPPLIED
+        .iter()
+        .filter(|(crate_name, at, _)| *crate_name == name && *at == version)
+    {
+        texts.extend(supplied.iter().map(|text| text.to_string()));
+    }
+    let texts: BTreeSet<_> = texts
+        .iter()
+        .filter_map(|body| license_body(&body.replace("\r\n", "\n")).map(str::to_owned))
+        .collect();
+    ensure!(
+        !texts.is_empty(),
+        "No license text for {name} {version}. Add the one from its source to third_party/licenses."
+    );
+    Ok(texts)
+}
+
 pub fn write(root: &Path, output: &Path) -> Result<()> {
     let mut packages = BTreeMap::new();
     for target in [super::X64, super::X86] {
@@ -127,8 +190,7 @@ pub fn write(root: &Path, output: &Path) -> Result<()> {
             .unwrap();
         let mut files = BTreeSet::new();
         collect_licenses(dir, &mut files)?;
-        let git = source.starts_with("git+");
-        if git {
+        if source.starts_with("git+") {
             // The workspace root carries the fork's notices as well as the
             // upstream license shared by the nested crates.
             let checkout = dir
@@ -142,23 +204,9 @@ pub fn write(root: &Path, output: &Path) -> Result<()> {
         if let Some(path) = pkg["license_file"].as_str() {
             files.insert(dir.join(path));
         }
-        let mut has_text = false;
-        for file in files {
-            if !file.is_file() {
-                continue;
-            }
-            let body = fs::read_to_string(&file)
-                .with_context(|| format!("Cannot read license for {label}"))?
-                .replace("\r\n", "\n");
-            if let Some(body) = license_body(&body) {
-                has_text = true;
-                texts
-                    .entry(body.to_owned())
-                    .or_default()
-                    .insert(label.clone());
-            }
+        for body in license_texts(&name, &version, files)? {
+            texts.entry(body).or_default().insert(label.clone());
         }
-        ensure!(!git || has_text, "Missing checkout license for {label}");
     }
     for (body, labels) in texts {
         out.push_str("\n\n==========================================================\n");
@@ -177,6 +225,11 @@ pub fn write(root: &Path, output: &Path) -> Result<()> {
     out.push_str("\n\nReShade add-on interface\n\n");
     out.push_str(include_str!("../../third_party/reshade/LICENSE.md"));
     out.push('\n');
+    out.push_str("\n\n==========================================================\n");
+    out.push_str(
+        "Rust standard library  (MIT OR Apache-2.0)\nhttps://github.com/rust-lang/rust\n\n",
+    );
+    out.push_str(include_str!("../../third_party/licenses/rust-MIT.txt"));
     fs::write(output, out)?;
     Ok(())
 }
@@ -222,5 +275,38 @@ mod tests {
         assert_eq!(license_body("../../LICENSE-APACHE\r\n"), None);
         assert_eq!(license_body("../../../LICENSE-APACHE"), None);
         assert_eq!(license_body("Apache License\n"), Some("Apache License"));
+    }
+
+    #[test]
+    fn a_package_without_a_license_text_is_an_error() {
+        assert!(license_texts("unknown", "1.0.0", []).is_err());
+        assert_eq!(license_texts("seahash", "4.1.0", []).unwrap().len(), 1);
+        // A new version must be compared with its own source first.
+        assert!(license_texts("seahash", "4.1.1", []).is_err());
+    }
+
+    #[test]
+    fn notices_cover_every_package_in_the_lock_file() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let output = env::current_exe().unwrap().with_file_name("notices.txt");
+        write(root, &output).unwrap();
+        let notices = fs::read_to_string(&output).unwrap();
+        fs::remove_file(output).unwrap();
+        let sections: Vec<_> = notices.split("\n\n=====").skip(1).collect();
+        for (name, version, texts) in SUPPLIED {
+            let label = format!("{name} {version}");
+            for text in *texts {
+                let body = license_body(text).unwrap();
+                assert!(
+                    sections
+                        .iter()
+                        .any(|section| section.contains(&label) && section.contains(body)),
+                    "{label} is no longer used, or its text is missing"
+                );
+            }
+        }
+        assert!(notices.contains("Copyright (c) 2018 Visly Inc."));
+        assert!(notices.contains("Copyright 2015 The Chromium Authors"));
+        assert!(notices.contains("Copyright (c) The Rust Project Contributors"));
     }
 }

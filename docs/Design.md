@@ -32,7 +32,7 @@ All rates are unsigned integer milli-FPS. Zero disables one source of limiting. 
 
 One schedule owns an absolute deadline in performance-counter ticks. At a counter frequency of `H` and a rate of `R` milli-FPS, a period is `H × 1000 / R` ticks. The integer quotient advances the clock and a carried remainder supplies fractional ticks. This prevents systematic drift from rounding, including at 59.94 FPS. A new target or reset releases the first frame immediately.
 
-Wake-up errors up to the smaller of 1 ms and one eighth of a period keep the existing phase. For a larger miss the schedule rebases on the actual release so it cannot build a backlog of catch-up frames. The renderer waits on a private high-resolution Windows timer, with a final spin budget bounded by 250 microseconds or one sixteenth of the initial remaining time, whichever is shorter. A restricted host can fall back to sleeping. Windows scheduling can overshoot. ButterCap changes no process priority, global timer resolution or driver profile.
+The scheduler preserves phase through wake-up errors up to one eighth of a period at 240 FPS and below, or half a period above 240 FPS. Both thresholds are capped at 1 ms. After a larger miss it rebases on the actual release. A private high-resolution Windows timer handles most of the wait. Below a 2 ms period the final spin can grow from 250 to about 556 microseconds. A restricted host can fall back to sleeping. ButterCap leaves process priority, global timer resolution and driver profiles unchanged.
 
 ## Game integration
 
@@ -51,10 +51,7 @@ The same DLLs expose [Godot 4.5 extension entry points](Godot.md). Both descript
 The optional proxy is installed only for the selected executable and only while
 that executable is not running. The controller keeps an original `dxgi.dll`
 under a clearly named backup and writes a small ownership manifest beside it.
-Removal compares the current proxy bytes with the packaged bytes before it
-restores or deletes anything. A changed file is left alone. No remote process
-handle, `CreateRemoteThread`, `WriteProcessMemory`, registry setting or driver
-profile is used.
+The manifest records the installed file digest and the digest of any original backup. A later build can verify the installation without an identical package. Removal preserves third-party replacements and modified backups. Recognized legacy files without digests are retained under separate names when they differ from the package.
 
 At process startup the proxy loads the system DXGI module by full system path
 and forwards the current export surface. A worker created after `DllMain`
@@ -138,11 +135,13 @@ The portable package includes both optional adapters under `addons`. They report
 
 ## Local communication
 
-A local named pipe is scoped to the Windows session and supports up to 16 concurrent connections. Remote clients are rejected. Both sides check the peer’s session, account SID and elevation. The controller obtains the executable’s image path from Windows using the peer process ID. It never accepts a path or executable command over the pipe. These checks do not establish trust between arbitrary programs running as the same user.
+A local named pipe is scoped to the Windows session and supports up to 63 concurrent connections. Remote clients are rejected. Both sides check the peer’s session, account SID and elevation. The controller obtains the executable’s image path from Windows using the peer process ID. It never accepts a path or executable command over the pipe. These checks do not establish trust between arbitrary programs running as the same user.
 
 A bounded queue carries up to 512 samples from the rendering thread to a worker. A full queue counts dropped samples instead of blocking presentation. A connected worker sends a batch roughly every 100 ms, waits for the reply and publishes the rate and a local connection counter in one atomic write. The limiter starts a fresh interval when the counter changes, even if the rate stays the same. On a failed exchange or a one-second I/O timeout the worker clears the remote request and retries. Shutdown signals the workers and drains pending I/O before handles or code are released.
 
 **Clear history** discards a report that may already be in transit, the batch queued behind it and the next interval that could span the reset. The graph can stay empty for a few tenths of a second while new intervals arrive.
+
+Startup progress travels on a separate one-way connection with the same peer checks. Each `FPR2` message contains five little-endian 32-bit words. The first two are the tag and a known runtime status code. The three reserved words must be zero. These messages never create a frame session or acknowledge a rate. The renderer releases the status connection when pacing begins and can reopen it if presentations become nonblocking.
 
 All wire fields are little-endian 32-bit integers. Reports begin with five fields and have at most 512 pairs of interval and wait microseconds.
 
@@ -160,7 +159,7 @@ All wire fields are little-endian 32-bit integers. Reports begin with five field
 
 `FP11` and `FP12` identify a confirmed Direct3D 11 or 12 device. Bits 27–31 carry the source ID, bits 23–26 the reported multiplier (0–8), and bits 22, 21 and 20 indicate dynamic generation, low latency and game sleep respectively. The low 20 bits hold the local ceiling, which must be zero except for a matching presentation DLL. The host rejects mismatched renderer and source combinations. A zero multiplier means unavailable. Clients without a known device retain the original packet format. Use the controller from the same build for the new reports.
 
-Auto is scoped to a game profile. Each connection resolves its own multiplier and discards obsolete samples on changes. A live driver report overrides a Smooth Motion hint, which is valid only on the matching renderer. The controller caches the driver preference until disconnect. A manual choice bypasses both driver inputs. An explicit SDK multiplier always wins.
+Auto is scoped to a game profile. DXGI runtime, DXGI proxy and Vulkan layer sessions use a multiplier of one in Auto to avoid counting generated frames twice. For base-frame integrations a live report takes precedence over a renderer-specific Smooth Motion hint. Manual mode uses the saved multiplier. An explicit SDK multiplier takes precedence in both modes. A transient decrease must persist for three reports before the base cap increases.
 
 The reply is `FPP2` followed by the requested rate. Each connection or rate change gets a new local generation. The worker omits samples and overflow counts from earlier generations. The controller starts a fresh history when the acknowledged request changes. Existing `FPP2` clients and saved profiles remain supported. Profiles can now include a launcher path and a default output multiplier.
 
@@ -174,6 +173,6 @@ An explicitly created Windows shortcut passes a profile identifier to the same p
 
 Attach and Detach operate on the session ID, which uniquely identifies a connection for the lifetime of the host. A detached session returns a zero request on its next exchange and discards incoming samples. Its profile remains available to other sessions. Reattaching clears the graph and resumes the current profile. New connections start attached. This uses the existing wire format and profile schema.
 
-The controller maintains a chronological window spanning ten seconds and retains the complete interval covering its left edge. Storage is bounded at 12,000 samples. The graph positions samples by elapsed time, and the y-axis includes the effective frame budget and the largest interval. Statistics and CSV use the same immutable snapshot. The 99th percentile uses nearest rank, and jitter is the population standard deviation. A gap in reporting of at least 1.2 seconds marks data as stale. On new data the stale history is cleared.
+The controller maintains a chronological window spanning ten seconds and retains the complete interval covering its left edge. Storage is bounded at 12,000 samples. The graph positions samples by elapsed time, and the y-axis includes the effective frame budget and the largest interval. Statistics and CSV use the same immutable snapshot. The 99th percentile uses nearest rank, and jitter is the population standard deviation. A gap in reporting of at least 1.2 seconds marks data as stale. On new data the stale history is cleared and the first interval spanning the gap is discarded.
 
 Profiles use the full executable path with Windows ordinal case-insensitive comparison, slash normalization and support for the extended drive prefix. The app saves through a temporary file and a same-directory replacement. An unsupported or unreadable document is preserved. Existing profiles without a launch mode use Live Vulkan. The optional `OrbitOpenGL` flag defaults to false for Direct3D 11. Both demo renderers share the same executable profile. Forgetting a profile releases a connected limit and never removes files from a game folder.

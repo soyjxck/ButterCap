@@ -275,23 +275,41 @@ impl Window {
                     SW_SHOW
                 },
             );
-            SetForegroundWindow(self.hwnd);
+            // A Windows file dialog takes the input while it is open.
+            SetForegroundWindow(GetLastActivePopup(self.hwnd));
+        }
+    }
+
+    /// The controller shortcut is no keyboard or mouse input, so Windows can
+    /// refuse to bring ButterCap in front of the game. It does allow that for a
+    /// window being restored. This leaves the z-order and Always on top alone.
+    fn summon(&self) {
+        self.show();
+        // SAFETY: Only operate on this controller's own window.
+        unsafe {
+            if GetForegroundWindow() != GetLastActivePopup(self.hwnd) {
+                ShowWindow(self.hwnd, SW_SHOWMINNOACTIVE);
+                self.show();
+            }
+        }
+    }
+
+    fn in_front(&self) -> bool {
+        // SAFETY: Query this controller's own window.
+        unsafe {
+            IsIconic(self.hwnd) == 0
+                && IsWindowVisible(self.hwnd) != 0
+                && GetForegroundWindow() == self.hwnd
         }
     }
 
     fn run(&self, command: Command) {
         match command {
             Command::Show => self.show(),
+            Command::ToggleWindow if !self.in_front() => self.show(),
             // SAFETY: Minimize or close through our normal window procedure.
             Command::ToggleWindow => unsafe {
-                if IsIconic(self.hwnd) != 0
-                    || IsWindowVisible(self.hwnd) == 0
-                    || GetForegroundWindow() != self.hwnd
-                {
-                    self.show();
-                } else {
-                    ShowWindow(self.hwnd, SW_MINIMIZE);
-                }
+                ShowWindow(self.hwnd, SW_MINIMIZE);
             },
             Command::Quit => unsafe {
                 PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
@@ -343,18 +361,26 @@ impl Window {
                 self.pad.borrow_mut().suspend();
                 return false;
             }
-            WM_TIMER if wp == PAD_TIMER && options.gamepad => self.pad.borrow_mut().poll(|| {
-                // SAFETY: Query our own UI thread and window. Only the
-                // explicit window chord is allowed off the active dashboard.
-                options.pad_target.is_some()
-                    && unsafe {
-                        GetForegroundWindow() == self.hwnd
-                            && GetFocus() == self.hwnd
-                            && IsWindowVisible(self.hwnd) != 0
-                            && IsIconic(self.hwnd) == 0
-                            && IsWindowEnabled(self.hwnd) != 0
-                    }
-            }),
+            WM_TIMER if wp == PAD_TIMER && options.gamepad => {
+                let command = self.pad.borrow_mut().poll(|| {
+                    // SAFETY: Query our own UI thread and window. Only the
+                    // explicit window chord is allowed off the active dashboard.
+                    options.pad_target.is_some()
+                        && unsafe {
+                            GetForegroundWindow() == self.hwnd
+                                && GetFocus() == self.hwnd
+                                && IsWindowVisible(self.hwnd) != 0
+                                && IsIconic(self.hwnd) == 0
+                                && IsWindowEnabled(self.hwnd) != 0
+                        }
+                });
+                if command == Some(Command::ToggleWindow) && !self.in_front() {
+                    self.summon();
+                    None
+                } else {
+                    command
+                }
+            }
             WM_TIMER if wp == TRAY_TIMER => {
                 // Keep the event loop awake for deferred saves, game discovery
                 // and session changes while the window is hidden.
@@ -393,7 +419,7 @@ impl Window {
                 }
                 None
             }
-            TRAY_MESSAGE if self.tray_added.get() => tray::event(self, lp as u32 & 0xffff),
+            TRAY_MESSAGE if self.tray_added.get() => tray::event(self, wp, lp as u32 & 0xffff),
             _ if message != 0 && message == self.taskbar_created && options.tray => {
                 self.add_icon();
                 None
@@ -489,7 +515,7 @@ pub fn restore_existing() -> bool {
                     SW_SHOW
                 },
             );
-            SetForegroundWindow(found);
+            SetForegroundWindow(GetLastActivePopup(found));
         }
     }
     true
@@ -498,6 +524,56 @@ pub fn restore_existing() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_controller_shortcut_restores_the_window_without_changing_its_level() {
+        // A private desktop never gets the foreground, so every attempt here is
+        // refused, and nothing appears on the desktop in use.
+        crate::platform::tests::on_private_desktop(|| unsafe {
+            // SAFETY: The window lives and dies on this thread.
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST,
+                w!("STATIC"),
+                w!("ButterCap test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                200,
+                100,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null());
+            let window = Window::attach(hwnd);
+            // Minimizing hides the window in the tray, as in the app.
+            window.tray_added.set(true);
+            let pump = || {
+                let mut event = MSG::default();
+                while PeekMessageW(&mut event, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&event);
+                }
+            };
+            for hidden in [false, true] {
+                ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+                if hidden {
+                    pump();
+                    assert_eq!(IsWindowVisible(hwnd), 0);
+                } else {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                window.summon();
+                pump();
+                assert_ne!(IsWindowVisible(hwnd), 0, "hidden {hidden}");
+                assert_eq!(IsIconic(hwnd), 0, "hidden {hidden}");
+                let level = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                assert_ne!(level & WS_EX_TOPMOST, 0, "hidden {hidden}");
+            }
+            window.tray_added.set(false);
+            DestroyWindow(hwnd);
+        });
+    }
 
     #[test]
     fn desktop_messages_only_route_owned_shortcuts_and_detach_on_destroy() {

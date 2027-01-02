@@ -13,25 +13,28 @@ A subsequent run used a ZIP signed with the ButterCap release key and served the
 ```powershell
 cargo fmt --all -- --check
 cargo xtask test
+cargo xtask proxy-smoke
 ```
+
+The Windows workflow also runs `cargo xtask proxy-smoke`. It installs the managed DXGI proxy beside a disposable copy of the project's Direct3D 11 renderer in `artifacts/verification`. The renderer uses Windows software rendering (WARP). The check compares live FPS with the renderer's own clock at 30 FPS, 20.5 FPS and with the limit off, then checks removal. Close any running ButterCap controller before running it locally.
 
 `cargo xtask test` runs the workspace tests one thread at a time, including the checks that need the local pipe. It also builds the x64 Rust DLL, loads it into the test process and calls the public SDK functions. The [Windows workflow](../.github/workflows/ci.yml) runs formatting, this suite and the x86 presentation, IPC and limiter tests on pushes and pull requests. Release builds require the same checks.
 
 - Exact integer and fractional deadlines, wake-up errors, stall rebasing, resets, local ceilings and interval conversion.
 - Full-path profiles, case and separator matching, migration of the version 1 JSON file, bad rates and preservation of unrecognized files.
 - Game image identification, launch modes, supported arguments, missing layer files and preservation of the child’s existing Vulkan settings.
-- Construction of managed DXGI filenames within the selected directory. The suite does not exercise installation, refusal while a game is running, rollback or restoration.
+- Managed DXGI proxy installation, update, removal, interruption recovery and protection of third-party replacements. Controller tests use temporary game folders and stand-in DLL files. The [compatibility checks](#reshade-checks) exercise the packaged proxy with test renderers.
 - Native DLL table size, supported API values, invalid graphics objects and the DXGI decision to skip test and nonblocking presents.
 - Direct3D 8 callback selection with simulated wait times and Direct3D 9 swap-chain argument forwarding through a local test function.
 - Rollback after a read-only file interrupts an update, including retry after a changed file becomes writable.
-- Runtime DXGI/D3D8 injection path validation, matching hook architecture, selected-child process loading and clean failure handling.
+- Runtime package path and architecture checks, graphics callback selection, and startup status messages. A successful controller test alone does not verify a game's graphics integration.
 - Vulkan loader negotiation and dispatch, surface selection and primary-chain handoff. The optional ReShade runtime checks run separately.
 - Packet layout and validation, overflow across cap changes, ten-second history at capacity, statistics and CSV.
-- [DirectDraw](DirectDraw.md) presentation filtering, surface descriptors and real Windows surfaces.
+- [DirectDraw](DirectDraw.md) presentation filtering and callback arguments. The real Windows surface test requires the optional `runtime-diagnostics` feature and is outside the default suite.
 - Frame generation reports, fallback multipliers, stale sample rejection and correction for changes in generation mode. The Auto tests simulate changing driver readings over a real pipe, use a synthetic Smooth Motion preference, and check manual overrides and profile persistence. They do not require a particular GPU.
 - Portable settings, the 32 language dictionaries, four XInput slots, Windows.Gaming.Input and Sony mappings, disconnection and repeat handling, launcher mappings, foreground selection and refusal of protected integrations. Simulated input cannot validate hardware layouts or Bluetooth connections.
 - Windows shortcut creation and readback, profile changes and invalidated launch modes.
-- MSVC C++17 builds and runs `sdk/tests/latency.cpp` against the release C header. Test doubles cover vendor selection, the Reflex threshold and generation changes without requiring a GPU.
+- MSVC C++17 builds and runs `sdk/tests/latency.cpp` against the C++ latency header. Test doubles cover vendor selection, the Reflex threshold and generation changes without requiring a GPU.
 - Saved launch methods, selection between two processes with the same executable and frozen CSV export after disconnection.
 - Simulated pointer and keyboard input through GPUI with DirectWrite text and accessibility checks. The tests send events to a test window and leave the Windows cursor and keyboard alone.
 - An actual Windows pipe listener, SDK and add-on clients, controller restart, a stalled handshake and cleanup.
@@ -133,13 +136,15 @@ With the optional editor available, run `cargo xtask engine-package` after packa
 
 ## ReShade checks
 
-Run `cargo xtask compatibility` with the two ReShade DLLs described below to test the runtime with and without ReShade. It creates fresh copies of the workspace's own Direct3D 9–12 and OpenGL test renderers for x86 and x64. No ButterCap add-on is placed beside them. Each case requires the right graphics source, 60 live samples and an independent renderer reading within 5% of 30 FPS over the final 20 intervals. This catches double waits even if the controller reports the requested rate.
+Run `cargo xtask compatibility` to test private Direct3D 9–12 and OpenGL renderers on x86 and x64. The default matrix includes delayed Direct3D 9 and 11 startup, plus separate DXGI proxy cases for Direct3D 10–12. No ButterCap add-on is placed beside the renderers. Missing ReShade DLLs cause the relevant cases to be marked **SKIP**. To run those cases too, supply both DLLs as described below.
+
+Each case checks the graphics source, time to the first capped frame and at least 60 live samples. The renderer independently records the final 40 intervals. The rate derived from their median must be within 5% of 30 FPS, with at least 32 intervals within 25% of the target period. The check also rejects excessive average rates and repeated double waits.
 
 Direct3D 11 and 12 fixtures also verify that the controller receives the actual device API from the swap chain, including with ReShade. This checks the path used by Auto without assuming that the driver generates any frames. The standalone presentation DLL and separate add-on checks require the same device identity.
 
 Select individual cases with `cargo xtask compatibility OpenGL-64 Direct3D9-32`. On systems with the matching legacy runtimes, `cargo xtask compatibility Direct3D8-32 DirectDraw-32 DirectDraw-64` checks Direct3D 8 and windowed DirectDraw without ReShade. Both legacy APIs are opt-in checks.
 
-To run the same fixtures against a fresh release ZIP, use either command below. The first runs all 20 default checks. The second selects two renderers, each with and without ReShade.
+To test a fresh release ZIP, use either command below. The first selects all 34 default checks, including 14 that require ReShade. The second selects two renderers, each with and without ReShade.
 
 ```powershell
 cargo xtask verify-compatibility
@@ -148,7 +153,7 @@ cargo xtask verify-compatibility Direct3D9-64 OpenGL-32
 
 Like `verify-build`, this stages new archives under `artifacts/verification/build-<timestamp>` and compares the Windows ZIP with the staged files before using the extracted payload. The fixtures use the extracted x64 and x86 runtime hooks and the extracted 32-bit helper. Only the local test renderers are built separately. One test host runs the selected cases. Controller startup, shortcut and SDK checks remain in `verify-build`. The same optional legacy case names work here.
 
-Both compatibility commands print the run directory. Its `compatibility.txt` records the runtime directory, elapsed time and results for each completed case. For a timing failure, compare the longest interval with the other final intervals in `intervals-us.txt` (about 33,333 microseconds each at 30 FPS). For a missing session or registration, check the case's `graphics-error.txt` and `ReShade.log` when present, and the host's `verification/runtime-hook` logs under the run directory.
+Both compatibility commands print the run directory. Its `compatibility.txt` records the results, skipped cases and timings. For a timing failure, inspect `intervals-us.txt` (about 33,333 microseconds per interval at 30 FPS). A failed connection reports the last available startup status for that process, or says none was received. Check `graphics-error.txt` and `ReShade.log` in the case directory when present.
 
 The shipped adapters require a separate ReShade installation. Their tests use the four files `ReShade64.dll`, `ReShade64.json`, `ReShade32.dll` and `ReShade32.json` from [ReShade with full add-on support](https://reshade.me/) in `artifacts/verification/reshade`. The tested runtime was 6.9.1. Run `cargo xtask legacy` to check this separate route across Direct3D 9–12, OpenGL and Vulkan. Passing those tests does not imply standalone Direct3D or OpenGL interception.
 

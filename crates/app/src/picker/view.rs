@@ -1,13 +1,14 @@
 //! GPUI presentation of the file picker and the CSV replacement prompt.
-use super::{Action, Picker, cancel, files, submit};
+use super::{Action, Picker, cancel, files, submit, windows};
 use crate::{
     i18n::tr,
-    theme::{Glyph, Kind, button, glyph, hint, label},
+    theme::{Glyph, Kind, button, glyph, hint, label, readable},
     ui::Desktop,
 };
 use appearance::Theme;
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, Role, div, prelude::*, px, rgb, rgba, uniform_list,
+    ClickEvent, Context, Div, ElementInputHandler, FontWeight, HighlightStyle, Role,
+    UnderlineStyle, canvas, div, prelude::*, px, rgb, rgba, uniform_list,
 };
 use std::ops::Range;
 
@@ -36,12 +37,12 @@ fn file_list(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
         } else {
             "No matching files"
         };
-        return area.items_center().justify_center().child(label(
-            message,
-            14.,
-            FontWeight::NORMAL,
-            c.secondary,
-        ));
+        let message = tr(message);
+        let status = label(message, 14., FontWeight::NORMAL, c.secondary).id("file-status");
+        return area
+            .items_center()
+            .justify_center()
+            .child(readable(status, message));
     }
     area.child(
         uniform_list(
@@ -71,6 +72,7 @@ fn file_list(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
                                 .id(("file", i))
                                 .role(Role::Button)
                                 .aria_label(entry.name.clone())
+                                .when(selected, |el| el.aria_active_descendant())
                                 .h(px(33.))
                                 .px(px(12.))
                                 .cursor_pointer()
@@ -89,7 +91,7 @@ fn file_list(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
                                     if let Some(picker) = &mut this.model.picker {
                                         picker.select(i);
                                         if event.click_count() >= 2 || event.is_keyboard() {
-                                            submit(&mut this.model, None);
+                                            submit(this, cx);
                                         }
                                         cx.notify();
                                     }
@@ -104,13 +106,26 @@ fn file_list(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
     )
 }
 
-fn name_field(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
+fn name_field(picker: &mut Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
     let c = theme.colors();
     let input = &picker.input;
     let range = input.selection();
     let mut layouts = Vec::new();
+    let composing = HighlightStyle {
+        underline: Some(UnderlineStyle {
+            thickness: px(1.),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
     let mut piece = |span: Range<usize>, color| {
-        let text = gpui::StyledText::new(input.text[span.clone()].to_owned());
+        // Underline the part an input method is still composing.
+        let marked = input.marked.iter().filter_map(|marked| {
+            let (start, end) = (marked.start.max(span.start), marked.end.min(span.end));
+            (start < end).then(|| (start - span.start..end - span.start, composing))
+        });
+        let text =
+            gpui::StyledText::new(input.text[span.clone()].to_owned()).with_highlights(marked);
         if !span.is_empty() {
             layouts.push((span.start, text.layout().clone()));
         }
@@ -134,11 +149,19 @@ fn name_field(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
         line = line.child(div().flex_none().w(px(1.)).h(px(18.)).bg(rgb(c.trace)));
     }
     if input.text.is_empty() {
-        line =
-            line.child(label("File name or path", 14., FontWeight::NORMAL, c.secondary).ml(px(4.)));
+        let placeholder = label(
+            tr("File name or path"),
+            14.,
+            FontWeight::NORMAL,
+            c.secondary,
+        );
+        line = line.child(placeholder.ml(px(4.)));
     } else {
         line = line.child(piece(range.end..input.text.len(), c.text));
     }
+    picker.layouts = layouts;
+    let input = &picker.input;
+    let view = cx.entity();
     row()
         .flex_none()
         .h(px(36.))
@@ -151,7 +174,7 @@ fn name_field(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
             div()
                 .id("file-input")
                 .role(Role::TextInput)
-                .aria_label("File name or path")
+                .aria_label(tr("File name or path"))
                 .aria_value(input.text.clone())
                 .flex()
                 .items_center()
@@ -160,9 +183,25 @@ fn name_field(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
                 .min_w_0()
                 .overflow_hidden()
                 .cursor(gpui::CursorStyle::IBeam)
+                .relative()
                 .child(line)
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                .child(
+                    // While the picker is open, the overlay keeps the focus.
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| {
+                            if let Some(focus) = window.focused(cx) {
+                                let handler = ElementInputHandler::new(bounds, view);
+                                window.handle_input(&focus, handler, cx);
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                     if let Some(picker) = &mut this.model.picker {
+                        let layouts = &picker.layouts;
                         let input = &mut picker.input;
                         if event.click_count() >= 2 {
                             input.select_all();
@@ -183,7 +222,7 @@ fn name_field(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
                                 input.move_to(index, event.modifiers().shift);
                             }
                         }
-                        picker.selected = None;
+                        picker.edited();
                         cx.notify();
                     }
                 })),
@@ -196,19 +235,19 @@ fn name_field(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
         ))
 }
 
-fn browser(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
+fn browser(picker: &mut Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
     let c = theme.colors();
     let address = picker
         .folder
         .as_ref()
-        .map_or_else(|| "This PC".into(), |f| f.display().to_string());
+        .map_or_else(|| tr("This PC").to_owned(), |f| f.display().to_string());
     let toolbar = row()
         .flex_none()
         .child(button(
             cx,
             theme,
             "drives",
-            "This PC",
+            tr("This PC"),
             Kind::Secondary,
             true,
             |this, _, _| {
@@ -217,19 +256,22 @@ fn browser(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
                 }
             },
         ))
-        .child(button(
-            cx,
-            theme,
-            "desktop",
-            "Desktop",
-            Kind::Secondary,
-            true,
-            |this, _, _| {
-                if let Some(picker) = &mut this.model.picker {
-                    picker.navigate(files::desktop());
-                }
-            },
-        ))
+        .child(
+            button(
+                cx,
+                theme,
+                "desktop",
+                tr("Desktop"),
+                Kind::Secondary,
+                true,
+                |this, _, _| {
+                    if let Some(picker) = &mut this.model.picker {
+                        picker.navigate(files::desktop());
+                    }
+                },
+            )
+            .tooltip(hint(format!("{}   Ctrl+D", tr("Desktop")), theme)),
+        )
         .child(
             button(
                 cx,
@@ -245,9 +287,9 @@ fn browser(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
                 },
             )
             .px(px(5.))
-            .aria_label("Parent folder")
+            .aria_label(tr("Parent folder"))
             .child(glyph(Glyph::Up, c.text, 17.))
-            .tooltip(hint("Parent folder   Alt+↑", theme)),
+            .tooltip(hint(format!("{}   Alt+↑", tr("Parent folder")), theme)),
         )
         .child(
             div()
@@ -266,13 +308,14 @@ fn browser(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
         );
     let open = picker.selected().is_some_and(|e| e.directory);
     let action = if open {
-        "Open"
+        tr("Open")
     } else if picker.action.is_executable() {
         tr("Choose EXE")
     } else {
         tr("Save")
     };
-    let enabled = open || !picker.input.text.trim().is_empty();
+    let status = picker.job.as_ref().map(|job| job.status);
+    let enabled = status.is_none() && (open || !picker.input.text.trim().is_empty());
     let mut body = div()
         .flex()
         .flex_col()
@@ -286,8 +329,7 @@ fn browser(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
         .child(name_field(picker, theme, cx));
     if let Some(error) = &picker.error {
         body = body.child(
-            div()
-                .id("file-error")
+            readable(div().id("file-error"), error)
                 .flex_none()
                 .child(label(error, 13., FontWeight::MEDIUM, c.warning).truncate())
                 .tooltip(hint(error, theme)),
@@ -301,16 +343,17 @@ fn browser(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
                     cx,
                     theme,
                     "system-picker",
-                    "Windows…",
+                    tr("Windows…"),
                     Kind::Bare,
-                    true,
-                    |this, window, _| {
-                        submit(&mut this.model, Some(window));
-                    },
+                    status.is_none(),
+                    |this, _, cx| windows(this, cx),
                 )
-                .tooltip(hint("Use the Windows file dialog", theme)),
+                .tooltip(hint(
+                    format!("{}   Ctrl+O", tr("Use the Windows file dialog")),
+                    theme,
+                )),
             )
-            .child(div().flex_1())
+            .child(progress(status, c.secondary))
             .child(button(
                 cx,
                 theme,
@@ -327,14 +370,28 @@ fn browser(picker: &Picker, theme: Theme, cx: &mut Context<Desktop>) -> Div {
                 action,
                 Kind::Primary,
                 enabled,
-                |this, _, _| submit(&mut this.model, None),
+                |this, _, cx| submit(this, cx),
             )),
     )
+}
+
+/// A check that waits for a drive. Takes the free space beside the buttons.
+fn progress(status: Option<&str>, color: u32) -> Div {
+    label(
+        tr(status.unwrap_or_default()),
+        13.,
+        FontWeight::MEDIUM,
+        color,
+    )
+    .flex_1()
+    .min_w_0()
+    .truncate()
 }
 
 pub fn show(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
     let theme = this.model.theme;
     let c = theme.colors();
+    let focus = this.overlay_focus.clone();
     let Some(picker) = &mut this.model.picker else {
         return div();
     };
@@ -375,6 +432,7 @@ pub fn show(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
         .id("file-picker")
         .role(Role::Dialog)
         .aria_label(title.to_owned())
+        .track_focus(&focus)
         .occlude()
         .flex()
         .flex_col()
@@ -388,33 +446,38 @@ pub fn show(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
         .child(header);
     if let Some(path) = &picker.replace {
         let path = path.display().to_string();
+        let status = picker.job.as_ref().map(|job| job.status);
+        // Enter chooses the highlighted answer.
+        let (keep, replace) = if picker.confirm {
+            (Kind::Secondary, Kind::Primary)
+        } else {
+            (Kind::Primary, Kind::Secondary)
+        };
+        let question = tr("Replace the existing CSV?");
         panel = panel.child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(14.))
                 .p(px(22.))
-                .child(label(
-                    "Replace the existing CSV?",
-                    17.,
-                    FontWeight::SEMIBOLD,
-                    c.text,
+                .child(readable(
+                    label(question, 17., FontWeight::SEMIBOLD, c.text).id("replace-question"),
+                    question,
                 ))
                 .child(
-                    div()
-                        .id("replace-path")
+                    readable(div().id("replace-path"), &path)
                         .child(label(&path, 14., FontWeight::NORMAL, c.secondary).truncate())
                         .tooltip(hint(path, theme)),
                 )
                 .child(
                     row()
-                        .justify_end()
+                        .child(progress(status, c.secondary))
                         .child(button(
                             cx,
                             theme,
                             "keep-file",
                             tr("Back"),
-                            Kind::Secondary,
+                            keep,
                             true,
                             |this, _, _| cancel(&mut this.model),
                         ))
@@ -422,10 +485,10 @@ pub fn show(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
                             cx,
                             theme,
                             "replace-file",
-                            "Replace",
-                            Kind::Primary,
-                            true,
-                            |this, _, _| submit(&mut this.model, None),
+                            tr("Replace"),
+                            replace,
+                            status.is_none(),
+                            |this, _, cx| submit(this, cx),
                         )),
                 ),
         );

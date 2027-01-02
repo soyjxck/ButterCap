@@ -2,7 +2,7 @@
 //! Both the controller and the test window measure time independently.
 
 use anyhow::{Context, Result, bail, ensure};
-use buttercap_controller::GameImage;
+use buttercap_controller::{DxgiProxyState, GameImage};
 use buttercap_ipc::{FrameSnapshot, FrameSource, Host};
 use std::fs;
 use std::path::Path;
@@ -23,6 +23,51 @@ const APIS: [FrameSource; 6] = [
     FrameSource::OpenGL,
     FrameSource::Vulkan,
 ];
+
+/// Exercise managed startup using only the two artifacts built by proxy-smoke.
+/// Run without the optional SDK integration or a physical GPU dependency.
+pub fn proxy_smoke(root: &Path) -> Result<()> {
+    let host = Host::new().context("Close ButterCap before the proxy smoke test")?;
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let artifacts = root.join("artifacts");
+    let build = artifacts.join("rust").join(crate::X64).join("release");
+    let verification = artifacts.join("verification");
+    fs::create_dir_all(&verification)?;
+    let folder = verification.join(format!("proxy-smoke-{stamp}"));
+    fs::create_dir(&folder)?;
+    println!("Direct3D 11 WARP proxy smoke test  {}", folder.display());
+
+    let package = folder.join("graphics").join("x64");
+    fs::create_dir_all(&package)?;
+    let dll = "ButterCapDxgiProxy.dll";
+    fs::copy(build.join(dll), package.join(dll))?;
+    let dir = folder.join("renderer");
+    fs::create_dir(&dir)?;
+    let renderer = dir.join("graphics_test.exe");
+    fs::copy(build.join("graphics_test.exe"), &renderer)?;
+    let image = GameImage::inspect(&renderer)?;
+    ensure!(image.bits() == 64, "Expected the x64 fixture");
+    ensure!(image.install_dxgi_proxy(&folder)?.is_none());
+    ensure!(image.dxgi_proxy_state(&folder)? == DxgiProxyState::Installed);
+
+    // Reproduce a normal start outside the controller. The fixture calls
+    // Present1 itself. Only the installed proxy can provide this IPC source.
+    let mut program = Command::new(&renderer);
+    program.current_dir(&dir).args(["Direct3D11", "--warp"]);
+    let run = verify_fixture(&host, &renderer, FrameSource::DxgiProxy, program);
+    let removed = image.remove_dxgi_proxy(&folder);
+    run?;
+    removed?;
+    ensure!(
+        matches!(
+            image.dxgi_proxy_state(&folder)?,
+            DxgiProxyState::NotInstalled { replaces: false }
+        ),
+        "Managed proxy files remained in the fixture"
+    );
+    println!("PASS Direct3D 11 WARP managed DXGI startup");
+    Ok(())
+}
 
 pub fn run(root: &Path, cases: &[String], packaged: Option<&Path>) -> Result<()> {
     // Use the same human-readable case names for both test modes. Source
@@ -95,24 +140,12 @@ pub fn run(root: &Path, cases: &[String], packaged: Option<&Path>) -> Result<()>
             // built-in implementation. ButterCap never sends them to a game.
             program.arg(format!("{api:?}")).arg("--buttercap");
         }
-        program.env("TEMP", &dir).env("TMP", &dir);
         println!(
             "Testing {name} via {}",
             if vulkan { "Vulkan layer" } else { "native DLL" }
         );
-        let mut child = program.spawn()?;
-        let measured = measure(&host, &renderer, source, &mut child);
-        let closed = close(&mut child);
-        measured.and(closed).with_context(|| {
-            let error = fs::read_to_string(dir.join("graphics-error.txt")).unwrap_or_default();
-            format!("{name} failed in {}. {}", dir.display(), error.trim())
-        })?;
-        verify_post_present(&fs::read_to_string(dir.join("intervals-us.txt"))?)?;
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while host.sessions().iter().any(|s| s.pid == child.id()) {
-            ensure!(Instant::now() < deadline, "Stale native session for {name}");
-            thread::sleep(Duration::from_millis(20));
-        }
+        verify_fixture(&host, &renderer, source, program)
+            .with_context(|| format!("{name} failed"))?;
         ensure!(
             fs::read_dir(&dir)?.all(|item| item.is_ok_and(|i| {
                 let path = i.path();
@@ -130,6 +163,29 @@ pub fn run(root: &Path, cases: &[String], packaged: Option<&Path>) -> Result<()>
         completed += 1;
     }
     println!("Passed {completed} graphics checks without ReShade");
+    Ok(())
+}
+
+fn verify_fixture(
+    host: &Host,
+    renderer: &Path,
+    source: FrameSource,
+    mut program: Command,
+) -> Result<()> {
+    let dir = renderer.parent().context("Missing fixture directory")?;
+    let mut child = program.env("TEMP", dir).env("TMP", dir).spawn()?;
+    let measured = measure(host, renderer, source, &mut child);
+    let closed = close(&mut child);
+    measured.and(closed).with_context(|| {
+        let error = fs::read_to_string(dir.join("graphics-error.txt")).unwrap_or_default();
+        format!("{source} failed in {}. {}", dir.display(), error.trim())
+    })?;
+    verify_post_present(&fs::read_to_string(dir.join("intervals-us.txt"))?)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while host.sessions().iter().any(|s| s.pid == child.id()) {
+        ensure!(Instant::now() < deadline, "Stale session for {source}");
+        thread::sleep(Duration::from_millis(20));
+    }
     Ok(())
 }
 
@@ -489,7 +545,12 @@ fn close(child: &mut Child) -> Result<()> {
     }
     let deadline = Instant::now() + Duration::from_secs(12);
     while child.try_wait()?.is_none() {
-        ensure!(Instant::now() < deadline, "Renderer did not shut down");
+        if Instant::now() >= deadline {
+            // Only the workspace's own renderer, started by this check.
+            child.kill()?;
+            child.wait()?;
+            bail!("Renderer did not shut down");
+        }
         thread::sleep(Duration::from_millis(20));
     }
     let status = child.wait()?;

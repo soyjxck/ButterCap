@@ -75,6 +75,20 @@ const EN: &str = concat!(
     "|Extract the complete ZIP. The matching Vulkan layer is missing or invalid.",
     "|Put ButterCap in a folder without semicolons.",
     "|Game profiles",
+    "|Connection blocked|Retry|Stopping…|Demo renderer|Release notes|Checking…|Download update|Downloading…|Install & restart|Check on startup",
+    "|Session only|Launched by ButterCap|Loading…|Choose another folder|No matching files|File name or path|This PC|Desktop|Parent folder|Open",
+    "|Use the Windows file dialog|Replace the existing CSV?|Replace|Select the game's executable|Export frame times|Saving…|Other apps|Attach to this app?|Get full ZIP|Several copies",
+    "|Possible match for {name}|Possible anti-cheat match, product unknown|The selected executable matched a protection rule.",
+    "|The game folder contains a protection indicator. This does not confirm that protection is active.|The system-wide check found a match. It may be unrelated to the selected game.|Possible anti-cheat detected. Close the game and remove the DXGI proxy.",
+    "|Couldn’t attach|Choose one in Running games|Waiting for frames and confirmation of the selected limit.",
+    "|The game requested nonblocking frames. Pacing is paused.|These don’t look like games. ButterCap asks before attaching to one.|This doesn’t look like a game. Attaching loads ButterCap into the app and can make it unstable.",
+    "|Windows games (*.exe)|CSV files (*.csv)|Windows shortcut (*.lnk)",
+    "|Update interrupted.|Checking GitHub Releases…|ButterCap is up to date",
+    "|An update is available, but this folder is missing|Extract the full ZIP to update.|ButterCap {version} is available",
+    "|Downloading and checking SHA-256…|Close connected games and Orbit first|Version {version} is ready. A backup will be kept.",
+    "|Waiting for the game to connect…|Loading ButterCap into this process…|Installed. The game loads it at every start.",
+    "|Couldn’t launch.|Run ButterCap as a standard user.|The game files changed. Review the proxy settings and try again.",
+    "|ButterCap couldn’t check the game folder for anti-cheat. Check the folder permissions and restart the game.",
 );
 fn locales() -> impl Iterator<Item = Locale> {
     std::iter::once(("en", "English", EN)).chain(
@@ -121,6 +135,116 @@ pub fn native(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_and_instructions_use_the_selected_language() {
+        for (code, _, _) in locales() {
+            set(code);
+            let catalog = &CATALOG[ACTIVE.get()];
+            // A missing key normally falls back to the English argument. The
+            // UI tests use tr() to find buttons, so a lookup alone can't catch it.
+            for key in [
+                "Connection blocked",
+                "Retry",
+                "Stopping…",
+                "Demo renderer",
+                "Release notes",
+                "Checking…",
+                "Download update",
+                "Downloading…",
+                "Install & restart",
+                "Check on startup",
+                "Session only",
+                "Launched by ButterCap",
+                "Loading…",
+                "Choose another folder",
+                "No matching files",
+                "File name or path",
+                "This PC",
+                "Desktop",
+                "Parent folder",
+                "Open",
+                "Use the Windows file dialog",
+                "Replace the existing CSV?",
+                "Replace",
+                "Select the game's executable",
+                "Export frame times",
+                "Saving…",
+                "Other apps",
+                "Attach to this app?",
+                "Get full ZIP",
+                "Several copies",
+                "Couldn’t launch.",
+                "Run ButterCap as a standard user.",
+                "The game files changed. Review the proxy settings and try again.",
+                "ButterCap couldn’t check the game folder for anti-cheat. Check the folder permissions and restart the game.",
+            ] {
+                assert!(catalog.contains_key(key), "missing key {key}");
+                if code != "en" && key != "Desktop" {
+                    assert_ne!(tr(key), key, "{code} is missing {key}");
+                }
+            }
+            assert!(
+                tr("Choose Play options to start your game with ButterCap.")
+                    .contains(tr("Play options")),
+                "{code}"
+            );
+            assert!(
+                tr("Choose one in Running games").contains(tr("Running games")),
+                "{code}"
+            );
+            assert!(
+                tr("Choose a visible game to load ButterCap and apply its saved cap.")
+                    .contains("ButterCap"),
+                "{code}"
+            );
+            assert_eq!(
+                tr("Possible match for {name}").matches("{name}").count(),
+                1,
+                "{code}"
+            );
+            assert!(
+                tr("Possible anti-cheat detected. Close the game and remove the DXGI proxy.")
+                    .contains("DXGI"),
+                "{code}"
+            );
+            for key in [
+                "ButterCap {version} is available",
+                "Version {version} is ready. A backup will be kept.",
+            ] {
+                assert_eq!(tr(key).matches("{version}").count(), 1, "{code}");
+            }
+            for (key, pattern) in [
+                ("Windows games (*.exe)", "*.exe"),
+                ("CSV files (*.csv)", "*.csv"),
+                ("Windows shortcut (*.lnk)", "*.lnk"),
+            ] {
+                assert!(catalog[key].contains(pattern), "{code} missing {pattern}");
+            }
+        }
+        set("en");
+    }
+
+    #[test]
+    fn arabic_settings_use_short_paragraphs_in_reading_order() {
+        set("ar");
+        let hotkeys = tr(
+            "Alt+Shift+L toggles the selected limit. Alt+Shift+Up/Down adjusts it by 1 FPS. Alt+Shift+B shows or hides ButterCap.",
+        );
+        let gamepad = tr(
+            "View + Menu shows or hides ButterCap. On the dashboard use A to toggle, B to minimize, up/down for FPS and the shoulder buttons to switch games.",
+        );
+        for (text, keys) in [
+            (hotkeys, ["Alt+Shift+L", "Alt+Shift+Up/Down", "Alt+Shift+B"]),
+            (gamepad, ["View + Menu", "A", "الكتف"]),
+        ] {
+            assert_eq!(text.lines().count(), keys.len());
+            for (line, key) in text.lines().zip(keys) {
+                assert!(line.contains(key), "{key} missing from {line}");
+            }
+        }
+        set("en");
+    }
 
     #[test]
     fn setup_and_guide_keep_technical_names_in_every_language() {

@@ -1,8 +1,8 @@
 use crate::{
-    DriverStatus, FrameSource, Interval,
+    DriverStatus, FrameSource, Interval, RuntimeStatus,
     protocol::{self, BUFFER, COMMAND},
     queue::{self, Receiver, Sender},
-    windows::{Endpoint, Event, Pipe},
+    windows::{Endpoint, Event, Pipe, wait_for_exit},
 };
 use std::{
     io::{self, ErrorKind},
@@ -13,8 +13,107 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 
 const DISCONNECTED: u64 = u64::MAX;
+
+/// Both kinds of worker retry a failed endpoint lookup as well as a lost
+/// connection. Keep the local identity once it has been read successfully.
+fn reconnect(stop: &Arc<Event>, active: impl Fn() -> bool, mut connected: impl FnMut(&mut Pipe)) {
+    let mut endpoint = None;
+    loop {
+        if !active() {
+            if stop.stopped(250) {
+                break;
+            }
+            continue;
+        }
+        if endpoint.is_none() {
+            endpoint = Endpoint::local().ok();
+        }
+        let mut pause = 1000;
+        if let Some(local) = &endpoint {
+            match local.connect(stop.clone()) {
+                Ok(mut pipe) => connected(&mut pipe),
+                // Another client took the free instance. The host opens the
+                // next one right away, so don't sit out a whole second.
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => pause = 50,
+                Err(_) => {}
+            }
+        }
+        if stop.stopped(pause) {
+            break;
+        }
+    }
+}
+
+/// Temporary one-way progress channel. A renderer can publish its latest
+/// status before it has a render loop, then signal completion from that loop.
+/// Create and drop outside the loader lock. Only Drop waits for the worker.
+pub struct RuntimeReporter {
+    status: Arc<AtomicU32>,
+    stop: Arc<Event>,
+    worker: JoinHandle<()>,
+}
+
+impl RuntimeReporter {
+    pub fn new() -> io::Result<Self> {
+        let status = Arc::new(AtomicU32::new(RuntimeStatus::Starting as u32));
+        let stop = Arc::new(Event::new()?);
+        let latest = status.clone();
+        let shutdown = stop.clone();
+        let worker = thread::Builder::new()
+            .name("ButterCap startup".into())
+            .spawn(move || {
+                reconnect(
+                    &shutdown,
+                    || latest.load(Relaxed) != 0,
+                    |pipe| {
+                        loop {
+                            let status = latest.load(Relaxed);
+                            if status == 0 {
+                                break;
+                            }
+                            let header = protocol::runtime_header(status);
+                            let deadline = Instant::now() + Duration::from_secs(1);
+                            if pipe.write(&header, deadline).is_err() || shutdown.stopped(250) {
+                                break;
+                            }
+                        }
+                    },
+                );
+            })?;
+        Ok(Self {
+            status,
+            stop,
+            worker,
+        })
+    }
+
+    pub fn set(&self, status: RuntimeStatus) {
+        self.status.store(status as u32, Relaxed);
+    }
+
+    /// Release the startup pipe while frames arrive. A later status can wake
+    /// the same worker without starting a thread on the render path.
+    pub fn pause(&self) {
+        if self.status.load(Relaxed) != 0 {
+            self.status.store(0, Relaxed);
+        }
+    }
+
+    /// Permanently close the progress stream without waiting for pipe I/O.
+    pub fn finish(&self) {
+        self.stop.signal();
+    }
+}
+
+impl Drop for RuntimeReporter {
+    fn drop(&mut self) {
+        self.finish();
+        wait_for_exit(&self.worker);
+    }
+}
 
 /// One sender for each render loop. Only the off-thread worker opens a pipe.
 /// Create and drop this outside DllMain so the worker can start and join.
@@ -23,7 +122,7 @@ pub struct Client {
     multiplier: Arc<AtomicU32>,
     writer: Sender,
     stop: Arc<Event>,
-    worker: Option<JoinHandle<()>>,
+    worker: JoinHandle<()>,
 }
 
 impl Client {
@@ -53,7 +152,7 @@ impl Client {
             multiplier,
             writer,
             stop,
-            worker: Some(handle),
+            worker: handle,
         })
     }
 
@@ -112,9 +211,7 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.stop.signal();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        wait_for_exit(&self.worker);
     }
 }
 
@@ -129,20 +226,17 @@ struct Worker {
 
 impl Worker {
     fn run(&mut self) {
-        let Ok(endpoint) = Endpoint::local() else {
-            return;
-        };
+        let stop = self.stop.clone();
         let mut generation = 0u32;
-        loop {
-            if let Ok(mut pipe) = endpoint.connect(self.stop.clone()) {
+        reconnect(
+            &stop,
+            || true,
+            |pipe| {
                 generation = generation.wrapping_add(1);
-                let _ = self.exchange(&mut pipe, &mut generation);
+                let _ = self.exchange(pipe, &mut generation);
                 self.request.store(DISCONNECTED, Relaxed);
-            }
-            if self.stop.stopped(1000) {
-                break;
-            }
-        }
+            },
+        );
     }
 
     fn exchange(&mut self, pipe: &mut Pipe, generation: &mut u32) -> io::Result<()> {
@@ -181,5 +275,33 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.request.store(DISCONNECTED, Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::{INFINITE, TerminateThread};
+
+    #[test]
+    fn a_worker_that_windows_already_ended_can_be_dropped() {
+        // A DLL can drop its client while the process closes. By then Windows
+        // has ended every other thread, wherever it was.
+        let ready = Arc::new(Event::new().unwrap());
+        let stop = Arc::new(Event::new().unwrap());
+        let (started, parked) = (ready.clone(), stop.clone());
+        let worker = thread::spawn(move || {
+            started.signal();
+            parked.stopped(INFINITE);
+        });
+        assert!(ready.stopped(5000));
+        // SAFETY: The thread is waiting for an event and holds no lock.
+        unsafe { TerminateThread(worker.as_raw_handle(), 0) };
+        drop(RuntimeReporter {
+            status: Arc::default(),
+            stop,
+            worker,
+        });
     }
 }

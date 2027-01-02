@@ -1,17 +1,28 @@
 use crate::{
-    Interval, Session,
+    Interval, RuntimeStatus, Session,
     protocol::{self, CAPACITY, HEADER, Report, SAMPLE},
     windows::{Endpoint, Event, MAX_CLIENTS, PathKey, Pipe},
 };
 use std::{
     collections::BTreeMap,
     io::{self, ErrorKind},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED};
+
+const REPORT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// An integration that has reported startup progress. Its identity comes
+/// from the local pipe, and its lifetime is limited to that connection.
+#[derive(Clone, Debug)]
+pub struct RuntimeConnection {
+    pub pid: u32,
+    pub image_path: PathBuf,
+    pub status: RuntimeStatus,
+}
 
 /// One controller per Windows logon session. Sessions share per-image limits
 /// but keep completely separate measurements and acknowledgements.
@@ -25,6 +36,7 @@ struct State {
     stop: Arc<Event>,
     limits: Mutex<Vec<(PathKey, u32, u32)>>,
     sessions: Mutex<BTreeMap<u64, Arc<Session>>>,
+    runtimes: Mutex<BTreeMap<u64, RuntimeConnection>>,
     error: Mutex<Option<String>>,
 }
 
@@ -35,6 +47,7 @@ impl Host {
             stop: Arc::new(Event::new()?),
             limits: Mutex::default(),
             sessions: Mutex::default(),
+            runtimes: Mutex::default(),
             error: Mutex::default(),
         });
         // Bind before returning. A second controller fails synchronously.
@@ -95,6 +108,17 @@ impl Host {
             .collect()
     }
 
+    /// Startup reports have no measurements or limit acknowledgements.
+    pub fn runtimes(&self) -> Vec<RuntimeConnection> {
+        self.state
+            .runtimes
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
+    }
+
     /// Listener failures are reported here. Individual client failures stay isolated.
     pub fn error(&self) -> Option<String> {
         self.state.error.lock().unwrap().clone()
@@ -145,10 +169,27 @@ impl State {
                     // Malformed reports, stale clients and timeouts never kill the listener.
                     let _ = worker.serve(id, connected);
                     worker.sessions.lock().unwrap().remove(&id);
+                    worker.runtimes.lock().unwrap().remove(&id);
                 })?;
             workers.push(handle);
         }
         Ok(())
+    }
+
+    fn serve_runtime(
+        &self,
+        id: u64,
+        pipe: &mut Pipe,
+        runtime: RuntimeConnection,
+    ) -> io::Result<()> {
+        self.runtimes.lock().unwrap().insert(id, runtime);
+        let mut header = [0; HEADER];
+        loop {
+            pipe.read(&mut header, Instant::now() + REPORT_TIMEOUT)?;
+            let status = protocol::runtime_status(&header).ok_or(ErrorKind::InvalidData)?;
+            // This worker owns the entry until its stream exits.
+            self.runtimes.lock().unwrap().get_mut(&id).unwrap().status = status;
+        }
     }
 
     fn serve(&self, id: u64, mut pipe: Pipe) -> io::Result<()> {
@@ -160,8 +201,22 @@ impl State {
         let mut session: Option<Arc<Session>> = None;
         let mut requested = 0;
         loop {
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + REPORT_TIMEOUT;
             pipe.read(&mut header, deadline)?;
+            // The first header fixes the connection type for its lifetime.
+            if session.is_none()
+                && let Some(status) = protocol::runtime_status(&header)
+            {
+                return self.serve_runtime(
+                    id,
+                    &mut pipe,
+                    RuntimeConnection {
+                        pid,
+                        image_path: path,
+                        status,
+                    },
+                );
+            }
             let report = Report::decode(&header, requested)?;
             if session
                 .as_ref()
@@ -206,7 +261,10 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Client, FrameSource};
+    use crate::{Client, FrameSource, RuntimeReporter};
+
+    // Both lifecycle tests bind the same per-logon endpoint.
+    static ENDPOINT: Mutex<()> = Mutex::new(());
 
     #[test]
     fn local_paths_match_without_lossy_conversion() {
@@ -234,7 +292,185 @@ mod tests {
 
     #[test]
     #[ignore = "Requires the local ButterCap endpoint to be free"]
+    fn runtime_endpoint_lifecycle() -> io::Result<()> {
+        let _exclusive = ENDPOINT.lock().unwrap();
+        let image = std::env::current_exe()?;
+        let shows = |host: &Host, status| {
+            matches!(host.runtimes().as_slice(), [runtime]
+                if runtime.pid == std::process::id()
+                && crate::same_path(&runtime.image_path, &image)
+                && runtime.status == status)
+        };
+        let reporter = RuntimeReporter::new()?;
+        let host = Host::new()?;
+        host.set_limit(&image, 60_000);
+        until(
+            || shows(&host, RuntimeStatus::Starting),
+            "missing startup report",
+        );
+        reporter.set(RuntimeStatus::WaitingForFrames);
+        until(
+            || shows(&host, RuntimeStatus::WaitingForFrames),
+            "status did not change",
+        );
+        reporter.pause();
+        until(|| host.runtimes().is_empty(), "paused pipe stayed open");
+        reporter.set(RuntimeStatus::NonBlocking);
+        until(
+            || shows(&host, RuntimeStatus::NonBlocking),
+            "late nonblocking status did not resume",
+        );
+        assert!(host.sessions().is_empty());
+        drop(host);
+        reporter.set(RuntimeStatus::NoRenderer);
+        let host = Host::new()?;
+        until(
+            || shows(&host, RuntimeStatus::NoRenderer),
+            "reporter did not reconnect with the latest status",
+        );
+        assert!(host.sessions().is_empty());
+
+        // Progress and frame reports from one program have independent lifetimes.
+        host.set_limit(&image, 60_000);
+        let client = Client::new(0, FrameSource::Sdk)?;
+        until(|| client.request() == Some(60_000), "missing frame client");
+        assert!(shows(&host, RuntimeStatus::NoRenderer));
+        assert_eq!(host.sessions().len(), 1);
+        reporter.finish();
+        until(
+            || host.runtimes().is_empty(),
+            "startup stream survived finish",
+        );
+        let session = host.sessions().pop().unwrap();
+        assert!(session.read(60_000).frames.samples.is_empty());
+        client.report(60_000, 16_667, 2000);
+        until(|| session.read(60_000).receiving, "frame stream affected");
+        drop(client);
+        until(|| host.sessions().is_empty(), "frame stream did not close");
+
+        let endpoint = Endpoint::local()?;
+        let stop = Arc::new(Event::new()?);
+        let status = protocol::runtime_header(RuntimeStatus::Starting as u32);
+        let mut frame = [0; HEADER];
+        frame[..4].copy_from_slice(b"FPP2");
+        let deadline = || Instant::now() + Duration::from_secs(2);
+        let mut reply = [0; protocol::COMMAND];
+        {
+            let mut pipe = endpoint.connect(stop.clone())?;
+            pipe.write(&status, deadline())?;
+            until(|| shows(&host, RuntimeStatus::Starting), "missing status");
+            let error = pipe
+                .read(&mut reply, Instant::now() + Duration::from_millis(100))
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::TimedOut, "unexpected rate reply");
+            pipe.write(&frame, deadline())?;
+            let error = pipe.read(&mut reply, deadline()).unwrap_err();
+            assert_ne!(error.kind(), ErrorKind::TimedOut);
+            until(|| host.runtimes().is_empty(), "mixed stream survived");
+            assert!(host.sessions().is_empty());
+        }
+        {
+            let mut pipe = endpoint.connect(stop.clone())?;
+            pipe.write(&frame, deadline())?;
+            pipe.read(&mut reply, deadline())?;
+            assert_eq!(reply, protocol::command(60_000));
+            pipe.write(&status, deadline())?;
+            let error = pipe.read(&mut reply, deadline()).unwrap_err();
+            assert_ne!(error.kind(), ErrorKind::TimedOut);
+            until(|| host.sessions().is_empty(), "mixed stream survived");
+            assert!(host.runtimes().is_empty());
+        }
+        // A stalled writer must not leave progress behind indefinitely.
+        let mut idle = endpoint.connect(stop)?;
+        idle.write(&status, deadline())?;
+        until(|| shows(&host, RuntimeStatus::Starting), "missing status");
+        until(|| host.runtimes().is_empty(), "idle status did not expire");
+        assert!(host.error().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_listener_wakes_up_for_one_finished_worker() {
+        let stop = Event::new().unwrap();
+        let busy = Arc::new(Event::new().unwrap());
+        let mut workers = vec![thread::spawn(|| ())];
+        while workers.len() < MAX_CLIENTS {
+            let busy = busy.clone();
+            workers.push(thread::spawn(move || {
+                busy.stopped(10_000);
+            }));
+        }
+        // Windows rejects a wait for more than 64 handles.
+        stop.wait_for_slot(&workers).unwrap();
+        assert!(workers[0].is_finished());
+        busy.signal();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires the local ButterCap endpoint to be free"]
+    fn a_busy_pipe_is_tried_again_soon() -> io::Result<()> {
+        let _exclusive = ENDPOINT.lock().unwrap();
+        let endpoint = Endpoint::local()?;
+        let stop = Arc::new(Event::new()?);
+        let _taken = endpoint.listen(true, stop.clone())?;
+        let _first = endpoint.connect(stop.clone())?;
+        let _second = RuntimeReporter::new()?;
+        // Give it time to find the only instance in use.
+        thread::sleep(Duration::from_millis(200));
+        let mut free = endpoint.listen(false, stop)?;
+        let began = Instant::now();
+        free.accept()?;
+        let waited = began.elapsed();
+        assert!(waited < Duration::from_millis(500), "waited {waited:?}");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Requires the local ButterCap endpoint to be free"]
+    fn waiting_runtimes_leave_room_for_games() -> io::Result<()> {
+        let _exclusive = ENDPOINT.lock().unwrap();
+        let image = std::env::current_exe()?;
+        let host = Host::new()?;
+        host.set_limit(&image, 60_000);
+        // Every process with the hook or the proxy keeps a connection until
+        // its first frame, and a helper program may never draw one.
+        let mut waiting = (0..60)
+            .map(|_| RuntimeReporter::new())
+            .collect::<io::Result<Vec<_>>>()?;
+        let own = || {
+            let runtimes = host.runtimes().into_iter();
+            runtimes.filter(|r| r.pid == std::process::id()).count()
+        };
+        until(|| own() == 60, "waiting runtimes did not connect");
+        let game = Client::new(0, FrameSource::DxgiProxy)?;
+        until(|| game.request() == Some(60_000), "no room for a game");
+
+        // Take every connection. The next game gets the first free one.
+        let connected = || host.runtimes().len() + host.sessions().len();
+        while connected() < MAX_CLIENTS {
+            let before = own();
+            waiting.push(RuntimeReporter::new()?);
+            until(|| own() > before, "a free connection was refused");
+        }
+        let next = Client::new(0, FrameSource::DxgiProxy)?;
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(next.request(), None);
+        waiting.pop();
+        until(
+            || next.request() == Some(60_000),
+            "a free connection was not used",
+        );
+        assert!(host.error().is_none());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Requires the local ButterCap endpoint to be free"]
     fn endpoint_lifecycle() -> io::Result<()> {
+        let _exclusive = ENDPOINT.lock().unwrap();
         let host = Host::new()?;
         assert!(
             Host::new().is_err(),
@@ -361,7 +597,10 @@ mod tests {
 
         {
             use crate::{DriverStatus, GenerationMode};
-            let dxgi = Client::new(0, FrameSource::DxgiInjection)?;
+            let session = |source| {
+                let mut sessions = host.sessions().into_iter();
+                sessions.find(|s| s.source == source).unwrap()
+            };
             let status = |api, multiplier| {
                 Some(DriverStatus {
                     api,
@@ -370,38 +609,59 @@ mod tests {
                     ..Default::default()
                 })
             };
-            dxgi.set_driver_status(status(12, 3));
-            until(|| dxgi.request() == Some(60_000), "manual control failed");
-            let session = host
-                .sessions()
-                .into_iter()
-                .find(|s| s.source == FrameSource::DxgiInjection)
-                .unwrap();
-            session.set_generation_mode(GenerationMode::SmoothMotion(12));
+            let dll = Client::new(0, FrameSource::Direct3D12Dll)?;
+            dll.set_driver_status(status(12, 3));
+            until(|| dll.request() == Some(60_000), "manual control failed");
+            let direct = session(FrameSource::Direct3D12Dll);
+            direct.set_generation_mode(GenerationMode::SmoothMotion(12));
             for (driver, rate) in [
                 (status(12, 3), 40_000),
                 (status(12, 4), 30_000),
                 (status(12, 1), 120_000),
                 (status(12, 0), 60_000),
-                (status(11, 0), 120_000),
-                (None, 120_000),
+                (None, 60_000),
             ] {
-                dxgi.set_driver_status(driver);
+                dll.set_driver_status(driver);
                 until(
                     || {
-                        dxgi.request() == Some(rate)
-                            && session.driver_status() == driver
-                            && session.read(120_000).applied
+                        dll.request() == Some(rate)
+                            && direct.driver_status() == driver
+                            && direct.read(120_000).applied
                     },
                     "driver status did not update",
                 );
                 assert_eq!(sdk.request(), Some(60_000));
             }
-            session.set_generation_mode(GenerationMode::Manual);
+            direct.set_generation_mode(GenerationMode::Manual);
             until(
-                || dxgi.request() == Some(60_000),
+                || dll.request() == Some(60_000),
                 "manual fallback did not resume",
             );
+
+            // The hooks time every generated frame, so only a manual choice
+            // lowers their rate. The driver's report stays visible.
+            for (source, driver, api) in [
+                (FrameSource::DxgiProxy, status(12, 2), 12),
+                (FrameSource::DxgiInjection, status(11, 4), 11),
+                (FrameSource::VulkanLayer, None, 14),
+            ] {
+                let hook = Client::new(0, source)?;
+                hook.set_driver_status(driver);
+                until(|| hook.request() == Some(60_000), "manual control failed");
+                let hooked = session(source);
+                hooked.set_generation_mode(GenerationMode::SmoothMotion(api));
+                until(
+                    || hook.request() == Some(120_000) && hooked.read(120_000).applied,
+                    "Auto divided a rate that includes generated frames",
+                );
+                assert_eq!(hooked.read(120_000).automatic_multiplier, Some(1));
+                assert_eq!(hooked.driver_status(), driver);
+                hooked.set_generation_mode(GenerationMode::Manual);
+                until(
+                    || hook.request() == Some(60_000),
+                    "manual fallback did not resume",
+                );
+            }
         }
 
         // Leave an incomplete header pending at shutdown. The listener and all

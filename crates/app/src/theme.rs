@@ -1,6 +1,6 @@
 //! Shared GPUI controls. Both the controller and Orbit read the same palette.
 use crate::ui::Desktop;
-use appearance::Theme;
+use appearance::{Colors, Theme};
 use gpui::{prelude::*, *};
 
 pub const PRESETS: [u32; 6] = [30, 60, 90, 117, 120, 144];
@@ -34,6 +34,15 @@ pub fn label(text: impl Into<String>, size: f32, weight: FontWeight, color: u32)
         .child(text.into())
 }
 
+/// Text that a screen reader can reach on its own. Windows takes the name of a
+/// label from its value, so an accessible label alone would arrive empty.
+pub fn readable(el: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    el.role(Role::Label)
+        .aria_label(text.clone())
+        .aria_value(text)
+}
+
 #[derive(Clone, Copy)]
 pub enum Kind {
     Primary,
@@ -41,6 +50,27 @@ pub enum Kind {
     Strong,
     Bare,
     Choice(bool),
+}
+
+// The focus ring of a button and the color behind it. The usual ring would
+// disappear on a filled button, so that one uses the color of its text.
+fn ring(kind: Kind, c: Colors) -> (u32, u32) {
+    match kind {
+        Kind::Primary | Kind::Choice(true) => (c.on_accent, c.accent),
+        Kind::Strong => (c.on_strong, c.strong),
+        Kind::Secondary | Kind::Bare | Kind::Choice(false) => (c.trace, c.surface),
+    }
+}
+
+// Leave some fill outside the ring, so it also shows against a dark panel.
+fn inset_ring(ink: u32, fill: u32) -> Vec<BoxShadow> {
+    [(4., ink), (2., fill)]
+        .map(|(spread, color)| {
+            BoxShadow::new(px(0.), px(0.), rgb(color).into())
+                .spread_radius(px(spread))
+                .inset()
+        })
+        .into()
 }
 
 pub fn button(
@@ -90,6 +120,12 @@ pub fn button(
             }))
         })
         .when(!text.is_empty(), |el| el.child(text));
+    if let Kind::Choice(selected) = kind {
+        // Windows reports no selection for a plain button.
+        element = element
+            .role(Role::RadioButton)
+            .aria_toggled(selected.into());
+    }
     if enabled {
         element = element
             .cursor_pointer()
@@ -104,7 +140,10 @@ pub fn button(
                 }
             })
             .active(|el| el.opacity(0.74))
-            .focus_visible(move |el| el.border_2().border_color(rgb(c.trace)))
+            .focus_visible(move |el| match ring(kind, c) {
+                (ink, fill) if filled => el.shadow(inset_ring(ink, fill)),
+                (ink, _) => el.border_2().border_color(rgb(ink)),
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 click(this, window, cx);
@@ -112,6 +151,7 @@ pub fn button(
             }));
     } else {
         element = element
+            .aria_disabled(true)
             .text_color(rgb(c.disabled))
             .when(!matches!(kind, Kind::Bare), |el| el.bg(rgb(c.well)));
     }
@@ -132,6 +172,9 @@ pub fn switch(checked: bool, theme: Theme, w: f32) -> Div {
         .bg(rgb(if checked { c.accent } else { c.well }))
         .when(checked, |el| el.justify_end())
         .when(!checked, |el| el.border_1().border_color(rgb(c.outline)))
+        .when(checked && theme == Theme::Light, |el| {
+            el.border_1().border_color(rgb(c.trace))
+        })
         .child(div().size(px(h * 0.72)).rounded_full().bg(rgb(if checked {
             c.on_accent
         } else {
@@ -213,6 +256,7 @@ pub enum Glyph {
     Trace,
     Settings,
     Check,
+    Shield,
     Theme,
     Folder,
     Up,
@@ -245,6 +289,7 @@ pub fn glyph(g: Glyph, color: u32, size: f32) -> impl IntoElement {
             "M9 4l1-2h4l1 2 2 1 2-.5 2 3-1 2 1 2 2 1-1 4h-2l-2 2v2l-4 1-1-2h-2l-2 2-4-2 1-2-2-2H2l-1-4 2-1 1-2-1-2 3-3 2 1zM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0"
         }
         Glyph::Check => "M4 12l5 5L20 6",
+        Glyph::Shield => "M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM12 8v4m0 3v.2",
         Glyph::Theme => "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20M12 4v16a8 8 0 0 1 0-16",
         Glyph::Folder => "M2 5h8l2 2h10v13H2zM2 9h20",
         Glyph::Up => "M4 11l8-8 8 8M12 3v18",
@@ -259,4 +304,48 @@ pub fn glyph(g: Glyph, color: u32, size: f32) -> impl IntoElement {
     };
     svg().data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path {style} d="{path}"/></svg>"#).as_bytes())
         .size(px(size)).flex_none().text_color(rgb(color))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kind, ring};
+    use appearance::Theme;
+
+    fn contrast(a: u32, b: u32) -> f32 {
+        let light = |color: u32| {
+            let linear = |shift: u32| {
+                let c = (color >> shift & 255) as f32 / 255.;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0) + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn focus_ring_stands_out_on_every_button() {
+        assert!((contrast(0, 0xffffff) - 21.).abs() < 0.01);
+        for theme in Theme::ALL {
+            let c = theme.colors();
+            for kind in [
+                Kind::Primary,
+                Kind::Secondary,
+                Kind::Strong,
+                Kind::Bare,
+                Kind::Choice(true),
+                Kind::Choice(false),
+            ] {
+                let (ink, behind) = ring(kind, c);
+                assert!(contrast(ink, behind) >= 3., "{theme:?} {ink:06x}");
+            }
+            for bar in [c.canvas, c.bar] {
+                assert!(contrast(c.trace, bar) >= 3., "{theme:?}");
+            }
+        }
+    }
 }

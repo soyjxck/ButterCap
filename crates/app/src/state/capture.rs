@@ -16,7 +16,13 @@ impl Controller {
                 self.reported_multiplier = current.frame_multiplier;
                 self.automatic_multiplier = current.automatic_multiplier;
                 self.driver_status = current.driver_status;
-                self.frames = current.frames;
+                // Readings from before a switch to nonblocking frames would
+                // hide the message about them, and no longer describe the game.
+                self.frames = if self.active_runtime().is_some() {
+                    Arc::default()
+                } else {
+                    current.frames
+                };
             }
         } else {
             self.reported_multiplier = 0;

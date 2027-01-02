@@ -32,6 +32,9 @@ struct Harness {
     window: WindowHandle<Desktop>,
 }
 
+#[path = "integrations_test.rs"]
+mod integrations;
+
 fn folder() -> tempfile::TempDir {
     // Keep the fixture path long enough to exercise the abbreviated location.
     tempfile::Builder::new()
@@ -545,6 +548,347 @@ fn profile_chevron_attach_badge_and_saved_theme_are_clickable() {
 
 #[test]
 #[ignore = "Uses the local ButterCap endpoint"]
+fn incompatible_directx_shows_the_reason_without_claiming_an_active_limit() {
+    use buttercap_ipc::{RuntimeReporter, RuntimeStatus};
+    let dir = folder();
+    let image = std::env::current_exe().unwrap();
+    let pid = std::process::id();
+    let mut test = Harness::new(dir.path());
+    test.resize(crate::MIN_SIZE);
+    let reporter = RuntimeReporter::new().unwrap();
+    reporter.set(RuntimeStatus::DxgiIncompatible);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while test.read(|app| app.model.runtime_status(pid, &image))
+        != Some(RuntimeStatus::DxgiIncompatible)
+    {
+        assert!(Instant::now() < deadline, "missing DirectX status");
+        test.change(|app| {
+            app.model.tick(false, false);
+        });
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    test.change(|app| app.model.select_runtime(pid, &image));
+    assert!(test.read(|app| {
+        app.model.active.session.is_none()
+            && !app.model.applied
+            && !app.model.receiving
+            && app.model.frames.samples.is_empty()
+    }));
+    assert_eq!(test.control("Game setup").role, Role::Button);
+    let message = "ButterCap couldn’t verify the DirectX presentation layer.";
+    assert_eq!(test.control(message).role, Role::Label);
+    test.click("Game setup");
+    let dialog = test.dialog("Game setup");
+    assert!(test.control(message).bounds.is_contained_within(&dialog));
+    let hint = test.control("If the game permits it, close it and try Play options → DXGI proxy.");
+    assert!(hint.bounds.is_contained_within(&dialog));
+}
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
+fn two_connected_copies_ask_for_a_choice_wherever_a_status_is_shown() {
+    use buttercap_ipc::RuntimeReporter;
+    let dir = folder();
+    let image = std::env::current_exe().unwrap();
+    let mut test = Harness::new(dir.path());
+    test.change(|app| {
+        app.model.add_game(&image);
+        app.model.close_panel();
+    });
+    let _first = RuntimeReporter::new().unwrap();
+    let mut second = crate::state::start_game(&image, "connected");
+    let copies = [std::process::id(), second.id()];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !test.read(|app| {
+        copies
+            .iter()
+            .all(|pid| app.model.runtime_status(*pid, &image).is_some())
+    }) {
+        assert!(Instant::now() < deadline, "missing test copies");
+        test.change(|app| {
+            app.model.tick(false, false);
+        });
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let question = "Several copies of this game are running. Choose one in Running games.";
+    test.read(|app| {
+        let model = &app.model;
+        assert!(model.running() && model.active_runtime().is_none());
+        assert_eq!(super::target::status(model).0, "Several copies");
+        assert_eq!(model.active_detail(), "Choose one in Running games");
+        let period = super::limit::period_text(model, model.profile());
+        assert_eq!(period, "Saved limit  ·  No frames");
+    });
+    assert_eq!(test.control(question).role, Role::Label);
+    test.click("Game setup");
+    let dialog = test.dialog("Game setup");
+    assert!(test.control(question).bounds.is_contained_within(&dialog));
+    test.key("escape");
+
+    // View picks one of them, and the dashboard returns to its own status.
+    test.change(|app| app.model.select_runtime(copies[1], &image));
+    test.control("Connected. Starting the graphics integration…");
+    test.read(|app| {
+        assert_eq!(super::target::status(&app.model).0, "Starting");
+        let detail = app.model.active_detail();
+        assert!(detail.contains(&copies[1].to_string()));
+    });
+    assert!(second.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
+fn a_failed_game_shortcut_is_explained_in_the_window() {
+    const CHILD: &str = "BUTTERCAP_TEST_RUNNING_GAME";
+    if std::env::var_os(CHILD).is_some() {
+        let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0]);
+        return;
+    }
+    let dir = folder();
+    let mut book = Book::open(dir.path());
+    let mut game = |name: &str, mode| {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+        book.select_game(&path).unwrap();
+        book.set_launch_mode(&path, mode).unwrap();
+        let id = book.shortcut_id(&path).unwrap();
+        (path, id)
+    };
+    let (running, running_id) = game("one/Running.exe", LaunchMode::Integrated);
+    let (launch, launch_id) = game("one/Launch.exe", LaunchMode::GodotLimit);
+    let (blocked, blocked_id) = game("two/Blocked.exe", LaunchMode::Vulkan);
+    fs::create_dir(dir.path().join("two/EasyAntiCheat")).unwrap();
+    // A whole number is required, so this launch fails before it starts.
+    let fraction = Profile {
+        enabled: true,
+        milli_fps: 59_940,
+    };
+    book.set(&launch, fraction).unwrap();
+    book.save().unwrap();
+    let mut test = Harness::new(dir.path());
+    test.resize(crate::MIN_SIZE);
+    let play = |test: &mut Harness, id: &str| {
+        test.change(|app| {
+            let error = app.model.play_shortcut(id).unwrap_err();
+            app.model.shortcut_failed(Some(id), error);
+        });
+    };
+
+    let mut child = std::process::Command::new(&running)
+        .args(["--ignored", "a_failed_game_shortcut_is_explained"])
+        .env(CHILD, "1")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    play(&mut test, &running_id);
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    let message =
+        test.control("This game is already running. Choose Attach to apply its saved limit.");
+    let dialog = test.dialog("Running games");
+    assert!(message.bounds.is_contained_within(&dialog));
+    assert_eq!(test.read(|app| app.model.active.path.clone()), running);
+    test.key("escape");
+    assert!(test.read(|app| app.model.setup_error.is_none()));
+
+    play(&mut test, &launch_id);
+    test.dialog("Game setup");
+    assert_eq!(test.read(|app| app.model.active.path.clone()), launch);
+    let reason = test.read(|app| app.model.setup_error.clone()).unwrap();
+    assert!(reason.starts_with("Couldn’t launch."), "{reason}");
+
+    play(&mut test, &blocked_id);
+    test.dialog("Connection blocked");
+    test.control("Possible match for Easy Anti-Cheat");
+    assert_eq!(test.read(|app| app.model.active.path.clone()), blocked);
+    test.click("Close");
+
+    // No saved game matches a shortcut made for another launch method.
+    play(&mut test, &"0".repeat(64));
+    assert!(test.read(|app| app.model.panel == Panel::Main));
+    let notice = test.read(|app| app.model.issue()).unwrap();
+    assert!(notice.contains("Create a new game shortcut"), "{notice}");
+    assert!(!test.read(|app| app.model.running()));
+}
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
+fn the_last_rate_is_not_shown_as_live_once_the_frames_stop() {
+    use buttercap_ipc::{Client, FrameSource, RuntimeReporter, RuntimeStatus};
+    let dir = folder();
+    let mut test = Harness::new(dir.path());
+    let readings = |test: &mut Harness| {
+        test.controls()
+            .into_iter()
+            .find(|c| c.label.contains("Longest"))
+            .expect("the readings beside the graph")
+            .label
+    };
+    let client = Client::new(0, FrameSource::DxgiInjection).unwrap();
+    let wait = |test: &mut Harness, frames: bool, ready: &dyn Fn(&Controller) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !test.read(|app| ready(&app.model)) {
+            assert!(Instant::now() < deadline, "the readings did not change");
+            if frames {
+                client.report(0, 20_000, 0);
+            }
+            test.change(|app| {
+                app.model.tick(false, false);
+            });
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    wait(&mut test, true, &|model| model.receiving);
+    let live = readings(&mut test);
+    assert!(live.contains("50.0 FPS") && !live.contains("Waiting"));
+    wait(&mut test, false, &|model| !model.receiving);
+    assert!(readings(&mut test).contains("50.0 FPS  ·  Waiting"));
+
+    // The game still draws, but only frames that are not allowed to wait.
+    let runtime = RuntimeReporter::new().unwrap();
+    runtime.set(RuntimeStatus::NonBlocking);
+    wait(&mut test, false, &|model| model.active_runtime().is_some());
+    let quiet = readings(&mut test);
+    assert!(quiet.contains("— FPS") && !quiet.contains("Waiting"));
+    test.control("The game requested nonblocking frames. Pacing is paused.");
+    test.read(|app| {
+        let model = &app.model;
+        assert_eq!(super::target::status(model).0, "No frames");
+        let period = super::limit::period_text(model, model.profile());
+        assert_eq!(period, "Saved limit  ·  No frames");
+    });
+    wait(&mut test, true, &|model| model.receiving);
+    assert!(readings(&mut test).contains("50.0 FPS"));
+    assert_eq!(test.read(|app| super::target::status(&app.model).0), "Live");
+}
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
+fn a_long_notice_wraps_between_the_limit_and_the_graph() {
+    let dir = folder();
+    let mut test = Harness::new(dir.path());
+    for size in [crate::WINDOW_SIZE, crate::MIN_SIZE, [794., 700.]] {
+        test.resize(size);
+        let layout = Layout::new(size[0], size[1]);
+        // Below the frame budget and above the graph, as wide as the presets.
+        let room = Bounds::from_corners(
+            point(px(layout.x), px(layout.y + layout.h * 0.89)),
+            point(px(layout.x + layout.w), px(layout.split)),
+        );
+        let mut height = |text: &str| {
+            test.change(|app| app.model.inform(text));
+            let notice = test.control(text).bounds;
+            assert!(
+                notice.is_contained_within(&room.dilate(px(1.))),
+                "{text:?} at {notice:?} leaves {room:?}"
+            );
+            notice.size.height
+        };
+        let line = height("Attached.");
+        // Everything a player needs to know fits, whatever the game is called.
+        let refused = "Windows denied access. The game may be running as administrator.";
+        assert!(height(refused) <= line * 2.);
+        let name = "The Extremely Long Adventures of Somebody-Win64-Shipping.exe";
+        let notice = format!("{refused}\n{name}");
+        assert_eq!(height(&notice), line * 2.);
+        assert_eq!(height(&format!("{notice} {notice} {notice}")), line * 2.);
+    }
+}
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
+fn an_incomplete_folder_explains_why_it_cannot_update() {
+    let dir = folder();
+    for name in buttercap_controller::WINDOWS_FILES {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"fixture").unwrap();
+    }
+    let missing = dir.path().join("graphics/x64/ButterCapDxgiHook.dll");
+    fs::remove_file(&missing).unwrap();
+    let mut test = Harness::new(dir.path());
+    test.resize(crate::MIN_SIZE);
+    let offer = |app: &mut Desktop| {
+        app.model.updates.offer("99.0.0");
+        app.model.updates.poll();
+        app.model.panel = Panel::Guide;
+    };
+    test.change(offer);
+    let guide = test.dialog("Using ButterCap");
+    let status = test
+        .controls()
+        .into_iter()
+        .find(|item| item.label.contains("graphics/x64/ButterCapDxgiHook.dll"))
+        .expect("the name of the missing file");
+    assert!(status.label.ends_with("Extract the full ZIP to update."));
+    assert!(status.bounds.is_contained_within(&guide));
+    let action = test.control("Get full ZIP");
+    assert!(action.bounds.is_contained_within(&guide));
+    assert!(status.bounds.right() <= action.bounds.left());
+    assert!(status.bounds.size.height > px(20.), "the reason is cut off");
+
+    test.click("Get full ZIP");
+    assert!(test.read(|app| app.model.panel == Panel::Guide));
+    let url = test.cx.cx.platform().opened_url().unwrap();
+    assert!(url.ends_with("/buttercap/releases/latest"));
+
+    fs::write(&missing, b"fixture").unwrap();
+    test.change(offer);
+    test.control("Version 99.0.0 is ready. A backup will be kept.");
+    test.control("Install & restart");
+}
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
+fn blocked_attachment_explains_the_match_until_dismissed() {
+    let dir = folder();
+    let path = dir.path().join("Game.exe");
+    fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+    fs::create_dir(dir.path().join("EasyAntiCheat")).unwrap();
+    let game = crate::running::Process {
+        pid: 0,
+        path,
+        window: "Test game".into(),
+        package: None,
+        readable: true,
+        redirected: false,
+        game_layout: true,
+    };
+    let mut test = Harness::new(dir.path());
+    test.resize(crate::MIN_SIZE);
+    for theme in [Theme::ButterYellow, Theme::Dark, Theme::Light] {
+        test.change(|app| {
+            app.model.theme = theme;
+            app.model.panel = Panel::Running;
+            app.model.attach_process(&game);
+        });
+        let dialog = test.dialog("Connection blocked");
+        let reason = test.control("Possible match for Easy Anti-Cheat");
+        assert!(reason.bounds.is_contained_within(&dialog));
+        let detail = test
+            .controls()
+            .into_iter()
+            .find(|item| item.label.contains("game folder"))
+            .expect("the source of the protection warning");
+        assert!(detail.bounds.is_contained_within(&dialog));
+        let close = test.control("Close");
+        assert!(close.bounds.is_contained_within(&dialog));
+        assert!(detail.bounds.bottom() <= close.bounds.top());
+        assert!(
+            test.read(|app| !app.model.attaching(game.pid) && !app.model.has_profile(&game.path))
+        );
+        if theme == Theme::Dark {
+            test.key("escape");
+        } else {
+            test.click("Close");
+        }
+        assert!(test.read(|app| app.model.panel == Panel::Main));
+    }
+}
+
+#[test]
+#[ignore = "Uses the local ButterCap endpoint"]
 fn dashboard_scales_without_overlapping_input_or_presets() {
     let dir = folder();
     let mut test = Harness::new(dir.path());
@@ -576,3 +920,6 @@ fn dashboard_scales_without_overlapping_input_or_presets() {
         }
     }
 }
+
+#[path = "ui/access_test.rs"]
+mod access_test;

@@ -59,6 +59,29 @@ unsafe extern "C" fn fallback(user: *mut c_void, rate: u32) -> i32 {
     0
 }
 
+/// Keep measuring until the average is right. One late wake-up can spoil a
+/// short average, while a limiter at the wrong rate never recovers.
+fn settle(
+    fps: f64,
+    timeout: Duration,
+    mut measure: impl FnMut() -> Result<Option<f64>>,
+) -> Result<f64> {
+    let deadline = Instant::now() + timeout;
+    let mut last = None;
+    loop {
+        if let Some(measured) = measure()? {
+            if measured > fps * 0.75 && measured <= fps * 1.04 {
+                return Ok(measured);
+            }
+            last = Some(measured);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Timed out waiting for {fps} FPS, last measured {last:?}"
+        );
+    }
+}
+
 pub fn run(path: &Path) -> Result<()> {
     let host = Host::new().context("Close ButterCap before testing its SDK")?;
     // SAFETY: This test uses our own freshly built DLL at a fixed absolute
@@ -88,29 +111,22 @@ pub fn run(path: &Path) -> Result<()> {
                 (24_000, 24_000),
             ] {
                 host.set_limit(&path, request);
-                let deadline = Instant::now() + Duration::from_secs(3);
-                loop {
-                    ensure!(Instant::now() < deadline, "SDK request {request} timed out");
+                let fps = f64::from(effective) / 1000.0;
+                let measured = settle(fps, Duration::from_secs(3), || {
                     let applied = wait(instance);
                     let Some(session) = host
                         .sessions()
                         .into_iter()
                         .find(|s| s.pid == std::process::id())
                     else {
-                        continue;
+                        return Ok(None);
                     };
                     ensure!(session.source == FrameSource::Sdk && session.ceiling == 60_000);
                     let reading = session.read(request);
                     if applied != effective || !reading.applied || reading.frames.samples.len() < 10
                     {
-                        continue;
+                        return Ok(None);
                     }
-                    let measured = reading.frames.fps;
-                    let fps = f64::from(effective) / 1000.0;
-                    ensure!(
-                        measured > fps * 0.75 && measured <= fps * 1.04,
-                        "SDK measured {measured} at {fps}"
-                    );
                     let mut csv = Vec::new();
                     reading
                         .frames
@@ -118,11 +134,12 @@ pub fn run(path: &Path) -> Result<()> {
                     ensure!(
                         String::from_utf8(csv)?.lines().count() == reading.frames.samples.len() + 1
                     );
-                    println!(
-                        "SDK request {request} milli-FPS, effective {fps}, measured {measured:.2} FPS"
-                    );
-                    break;
-                }
+                    Ok(Some(reading.frames.fps))
+                })
+                .with_context(|| format!("SDK request {request}"))?;
+                println!(
+                    "SDK request {request} milli-FPS, effective {fps}, measured {measured:.2} FPS"
+                );
                 reset(instance);
             }
             // Check the public DLL and actual pipe together. A report of 1
@@ -173,4 +190,18 @@ pub fn run(path: &Path) -> Result<()> {
         "PASS SDK exports, local ceiling, live profile, CSV, pre-input callback, frame generation, shutdown"
     );
     Ok(())
+}
+
+#[test]
+fn sdk_timing_recovers_from_one_stall_but_not_from_a_wrong_rate() {
+    let timeout = Duration::from_millis(20);
+    let mut readings = [None, Some(41.0), Some(44.9), Some(58.0)].into_iter();
+    let measured = settle(60., Duration::from_secs(5), || Ok(readings.next().unwrap()));
+    assert_eq!(measured.unwrap(), 58.0);
+    for wrong in [30.0, 64.0] {
+        let error = settle(60., timeout, || Ok(Some(wrong))).unwrap_err();
+        assert!(error.to_string().contains(&format!("{wrong:?}")));
+    }
+    assert!(settle(60., timeout, || Ok(None)).is_err());
+    assert!(settle(60., timeout, || anyhow::bail!("wrong source")).is_err());
 }

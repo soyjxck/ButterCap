@@ -1,13 +1,16 @@
 #![windows_subsystem = "windows"]
 
-use buttercap_graphics_test::{HEIGHT, TestResult, WIDTH, frames, run, runtime_demo};
+use buttercap_graphics_test::{HEIGHT, TestResult, WIDTH, frames, frames_after, run, runtime_demo};
 use buttercap_present::{DirectX, OpenGl};
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::mem::ManuallyDrop;
 use std::process::ExitCode;
 use std::ptr::{null, null_mut};
+use std::time::Duration;
 use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, TRUE};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
+};
 use windows::Win32::Graphics::Direct3D9::*;
 use windows::Win32::Graphics::Direct3D10::*;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -29,12 +32,13 @@ fn package() -> std::io::Result<std::path::PathBuf> {
         .ok_or_else(|| std::io::Error::other("Missing parent package"))
 }
 fn integrated() -> bool {
+    opted_in(std::env::args_os().skip(1), runtime_demo())
+}
+fn opted_in(mut args: impl Iterator<Item = OsString>, demo: bool) -> bool {
     // With no arguments this is the integrated D3D12 desktop example.
     // Named renderers opt in separately so legacy and negative tests stay independent.
-    std::env::args_os().len() == 1
-        || std::env::args_os()
-            .nth(2)
-            .is_some_and(|a| a == "--buttercap")
+    // The runtime demo never does. Its folder has no ButterCap DLLs to open.
+    !demo && (args.next().is_none() || args.next().is_some_and(|a| a == "--buttercap"))
 }
 fn directx(version: u32) -> std::io::Result<Option<DirectX>> {
     if !integrated() {
@@ -314,6 +318,12 @@ fn ten(window: HWND) -> TestResult {
 }
 
 fn eleven(window: HWND) -> TestResult {
+    // Headless CI has no hardware GPU. Keep all ordinary fixtures on hardware.
+    let driver = if std::env::args_os().nth(2).as_deref() == Some("--warp".as_ref()) {
+        D3D_DRIVER_TYPE_WARP
+    } else {
+        D3D_DRIVER_TYPE_HARDWARE
+    };
     unsafe {
         let mut presenter = directx(11)?;
         let desc = descriptor(window);
@@ -322,7 +332,7 @@ fn eleven(window: HWND) -> TestResult {
         let mut context = None;
         D3D11CreateDeviceAndSwapChain(
             None,
-            D3D_DRIVER_TYPE_HARDWARE,
+            driver,
             HMODULE::default(),
             D3D11_CREATE_DEVICE_FLAG::default(),
             None,
@@ -421,7 +431,15 @@ fn twelve(window: HWND) -> TestResult {
         let lists: [Option<ID3D12CommandList>; 1] = [Some(list.cast()?)];
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let mut sequence = 0;
-        frames(window, |phase| {
+        let delay = if std::env::args_os()
+            .nth(2)
+            .is_some_and(|a| a == "--delayed-frames")
+        {
+            Duration::from_secs(12)
+        } else {
+            Duration::ZERO
+        };
+        frames_after(window, delay, |phase| {
             let index = chain.GetCurrentBackBufferIndex() as usize;
             let (buffer, view) = targets.get(index).ok_or("Unexpected back buffer index")?;
             allocator.Reset()?;
@@ -518,4 +536,17 @@ fn opengl(window: HWND) -> TestResult {
             Ok(())
         })
     }
+}
+
+#[test]
+fn only_an_explicit_choice_or_the_desktop_example_opens_our_dlls() {
+    let opted = |args: &[&str], demo| opted_in(args.iter().map(OsString::from), demo);
+    assert!(opted(&[], false));
+    assert!(opted(&["Direct3D11", "--buttercap"], false));
+    assert!(!opted(&["Direct3D11"], false));
+    assert!(!opted(&["Direct3D11", "--warp"], false));
+    assert!(!opted(&["Direct3D11", "--compatibility"], false));
+    // Opening a runtime demo without a renderer name must still draw.
+    assert!(!opted(&[], true));
+    assert!(!opted(&["Direct3D12"], true));
 }

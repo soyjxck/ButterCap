@@ -5,17 +5,53 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     os::windows::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     sync::atomic::{AtomicU64, Ordering},
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    GetDriveTypeW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
 pub use buttercap_ipc::same_path;
+
+/// Resolve a junction to the drive-letter path Windows reports for a running
+/// game. Keep an unavailable drive or a non-local path exactly as saved.
+/// Only run this on selection and load. Comparisons on the frame path stay
+/// purely lexical.
+pub fn resolve_local_path(path: &Path) -> PathBuf {
+    fn local(path: &Path) -> bool {
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        let Prefix::Disk(drive) = prefix.kind() else {
+            return false;
+        };
+        if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+            return false;
+        }
+        let root = [drive.into(), b':'.into(), b'\\'.into(), 0u16];
+        // SAFETY: The buffer holds a complete NUL-terminated drive root.
+        // DRIVE_REMOVABLE, DRIVE_FIXED, DRIVE_RAMDISK.
+        matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6)
+    }
+    if local(path)
+        && !(path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            && path.symlink_metadata().is_ok_and(|meta| meta.is_symlink()))
+        && let Ok(resolved) = fs::canonicalize(path)
+        && let Some(text) = resolved.to_str()
+    {
+        let target = Path::new(text.strip_prefix(r"\\?\").unwrap_or(text));
+        if !same_path(path, target) && local(target) {
+            return target.to_owned();
+        }
+    }
+    path.to_owned()
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -41,6 +77,10 @@ impl Profile {
 #[serde(rename_all = "PascalCase")]
 struct Entry {
     executable: PathBuf,
+    // Prior path spellings keep shortcuts working across profile migration.
+    // Only the executable above is ever returned to the launcher.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shortcut_paths: Vec<PathBuf>,
     #[serde(default)]
     launch_mode: LaunchMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,8 +97,12 @@ impl Entry {
     // Stable lookup key, not an authorization token. Derive it from the
     // spelling stored on disk even if a connected client uses different case.
     fn shortcut_id(&self) -> String {
+        self.shortcut_for(&self.executable)
+    }
+
+    fn shortcut_for(&self, path: &Path) -> String {
         let mut hash = Sha256::new();
-        hash.update(self.executable.as_os_str().as_encoded_bytes());
+        hash.update(path.as_os_str().as_encoded_bytes());
         hash.update([0]);
         hash.update(
             serde_json::to_vec(&self.launch_mode).expect("Launch mode serializes as a name"),
@@ -76,6 +120,63 @@ struct Document {
     orbit_gl: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected_game: Option<PathBuf>,
+}
+
+impl Document {
+    fn resolve_paths(&mut self, resolve: impl Fn(&Path) -> PathBuf) {
+        // A direct Attach may already have made a second profile for an
+        // executable selected through a junction. Prefer the selected game,
+        // then its direct profile. Retain old shortcuts for the same mode.
+        let selected = self.selected_game.take();
+        let mut merged: Vec<Entry> = Vec::with_capacity(self.profiles.len());
+        for mut item in self.profiles.drain(..) {
+            let chosen = selected
+                .as_ref()
+                .is_some_and(|p| same_path(p, &item.executable));
+            let resolved = resolve(&item.executable);
+            let direct = same_path(&resolved, &item.executable);
+            if !direct {
+                item.shortcut_paths
+                    .push(std::mem::replace(&mut item.executable, resolved));
+            }
+            if let Some(path) = &item.launcher {
+                let launcher = resolve(path);
+                item.launcher = (!same_path(&launcher, &item.executable)).then_some(launcher);
+            }
+            if let Some(existing) = merged
+                .iter_mut()
+                .find(|e| same_path(&e.executable, &item.executable))
+            {
+                let was_chosen = self
+                    .selected_game
+                    .as_ref()
+                    .is_some_and(|p| same_path(p, &existing.executable));
+                if chosen || (direct && !was_chosen) {
+                    std::mem::swap(existing, &mut item);
+                }
+                // Case and slash differences also matter to the shortcut hash.
+                if existing.executable.as_os_str() != item.executable.as_os_str() {
+                    existing.shortcut_paths.push(item.executable);
+                }
+                existing.shortcut_paths.extend(item.shortcut_paths);
+                existing
+                    .shortcut_paths
+                    .sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+                existing
+                    .shortcut_paths
+                    .dedup_by(|a, b| a.as_os_str() == b.as_os_str());
+                if chosen {
+                    self.selected_game = Some(existing.executable.clone());
+                }
+            } else {
+                if chosen {
+                    self.selected_game = Some(item.executable.clone());
+                }
+                merged.push(item);
+            }
+        }
+        self.profiles = merged;
+    }
 }
 
 pub struct Book {
@@ -121,6 +222,7 @@ impl Book {
         }
         for (i, item) in doc.profiles.iter().enumerate() {
             if !valid_path(&item.executable)
+                || item.shortcut_paths.iter().any(|path| !valid_path(path))
                 || item.frame_multiplier.is_some_and(|n| !(2..=8).contains(&n))
                 || item.launcher.as_ref().is_some_and(|p| {
                     !valid_path(p)
@@ -135,11 +237,7 @@ impl Book {
                 return Err(io::ErrorKind::InvalidData.into());
             }
         }
-        if let Some(p) = &doc.selected_game
-            && !doc.profiles.iter().any(|e| same_path(&e.executable, p))
-        {
-            doc.selected_game = None;
-        }
+        doc.resolve_paths(resolve_local_path);
         Ok(doc)
     }
 
@@ -172,11 +270,18 @@ impl Book {
             .map(Entry::shortcut_id)
     }
     pub fn shortcut_target(&self, id: &str) -> Option<(&Path, LaunchMode, u32)> {
-        let entry = self
-            .doc
-            .profiles
-            .iter()
-            .find(|entry| entry.shortcut_id() == id)?;
+        let mut entries = self.doc.profiles.iter();
+        let entry = entries
+            .clone()
+            .find(|entry| entry.shortcut_id() == id)
+            .or_else(|| {
+                entries.find(|entry| {
+                    entry.shortcut_paths.iter().any(|p| {
+                        entry.shortcut_for(p) == id
+                            && same_path(&resolve_local_path(p), &entry.executable)
+                    })
+                })
+            })?;
         let base =
             buttercap_ipc::base_rate(entry.value.request(), entry.frame_multiplier.unwrap_or(1));
         Some((&entry.executable, entry.launch_mode, base))
@@ -246,6 +351,7 @@ impl Book {
         launcher: Option<PathBuf>,
         multiplier: u32,
     ) -> io::Result<()> {
+        let launcher = launcher.as_deref().map(resolve_local_path);
         if !(1..=8).contains(&multiplier)
             || same_path(path, self.demo())
             || launcher.as_ref().is_some_and(|p| {
@@ -296,6 +402,7 @@ impl Book {
             }
             self.doc.profiles.push(Entry {
                 executable: path.to_owned(),
+                shortcut_paths: Vec::new(),
                 launch_mode: LaunchMode::default(),
                 launcher: None,
                 frame_multiplier: None,
@@ -309,11 +416,12 @@ impl Book {
         Ok(())
     }
     pub fn select_game(&mut self, image: &Path) -> io::Result<()> {
-        if same_path(image, &self.demo) {
+        let image = resolve_local_path(image);
+        if same_path(&image, &self.demo) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.set(image, self.get(image))?;
-        self.doc.selected_game = Some(image.to_owned());
+        self.set(&image, self.get(&image))?;
+        self.doc.selected_game = Some(image);
         Ok(())
     }
     /// Remember an explicit picker choice without turning every short-lived
@@ -389,6 +497,100 @@ fn valid_path(p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_profiles_merge_without_losing_the_selected_settings() {
+        let root = crate::test_dir("linked-profiles");
+        let canonical = root.join(r"Game\Game.exe");
+        let alias = root.join(r"Link\Game.exe");
+        let launcher = root.join(r"Link\Start.exe");
+        let offline = root.join(r"Offline\Game.exe");
+        let local = |path: &Path| {
+            if path == alias {
+                canonical.clone()
+            } else if path == launcher {
+                root.join(r"Game\Start.exe")
+            } else {
+                path.to_owned()
+            }
+        };
+        for reverse in [false, true] {
+            for selected in [None, Some(&canonical), Some(&alias)] {
+                let mut book = Book::open(&root);
+                for (path, rate) in [(&canonical, 90_000), (&alias, 60_000), (&offline, 45_000)] {
+                    book.set(
+                        path,
+                        Profile {
+                            milli_fps: rate,
+                            enabled: true,
+                        },
+                    )
+                    .unwrap();
+                    book.set_options(path, Some(launcher.clone()), 2).unwrap();
+                }
+                if reverse {
+                    book.doc.profiles.reverse();
+                }
+                book.doc.selected_game = selected.cloned();
+                let old_id = book.shortcut_id(&alias).unwrap();
+                book.doc.resolve_paths(local);
+                assert_eq!(book.entries().count(), 2);
+                assert_eq!(book.get(&offline).request(), 45_000);
+                assert_eq!(
+                    book.get(&canonical).request(),
+                    if selected == Some(&alias) {
+                        60_000
+                    } else {
+                        90_000
+                    }
+                );
+                assert_eq!(book.selected_game(), selected.map(|_| canonical.as_path()));
+                assert_eq!(book.launcher(&canonical).unwrap(), local(&launcher));
+                let saved = book
+                    .doc
+                    .profiles
+                    .iter()
+                    .find(|p| p.executable == canonical)
+                    .unwrap();
+                assert_eq!(saved.shortcut_paths, std::slice::from_ref(&alias));
+                assert_eq!(saved.shortcut_for(&alias), old_id);
+            }
+        }
+    }
+
+    #[test]
+    fn linked_folder_shortcuts_survive_save_and_keep_the_original_mode_guard() {
+        let root = crate::test_dir("linked-shortcut");
+        let dir = root.join("Game");
+        let link = root.join("Link");
+        fs::create_dir(&dir).unwrap();
+        let alias = link.join("Game.exe");
+        let target = dir.join("Game.exe");
+        fs::copy(std::env::current_exe().unwrap(), &target).unwrap();
+        // Set up a saved 0.6.1 alias before Windows can resolve it.
+        let mut book = Book::open(&root);
+        book.select_game(&alias).unwrap();
+        let id = book.shortcut_id(&alias).unwrap();
+        book.save().unwrap();
+        match std::os::windows::fs::symlink_dir(&dir, &link) {
+            Err(error) if error.raw_os_error() == Some(1314) => return, // Requires Developer Mode.
+            result => result.unwrap(),
+        }
+        let image = crate::GameImage::inspect(&alias).unwrap();
+        assert!(same_path(image.image(), &target));
+        let mut book = Book::open(&root);
+        assert!(same_path(book.selected_game().unwrap(), &target));
+        book.select_game(&alias).unwrap();
+        assert_eq!(book.entries().count(), 1);
+        book.save().unwrap();
+        let mut book = Book::open(&root);
+        assert!(!book.read_only());
+        assert!(same_path(book.shortcut_target(&id).unwrap().0, &target));
+        book.set_launch_mode(&target, LaunchMode::Integrated)
+            .unwrap();
+        assert!(book.shortcut_target(&id).is_none());
+        fs::remove_dir(&link).unwrap();
+    }
 
     #[test]
     fn automatic_frame_generation_preserves_manual_options_and_selected_game() {

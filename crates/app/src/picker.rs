@@ -10,19 +10,25 @@ pub use view::show;
 
 use crate::{
     i18n::tr,
-    platform,
+    platform::FileDialog,
+    shortcut,
     state::{Controller, Panel},
     ui::Desktop,
 };
 use buttercap_controller::{GameImage, LaunchMode, same_path};
 use files::Entry;
-use gpui::{Context, ScrollStrategy, Task, UniformListScrollHandle, Window};
+use gpui::{Context, ScrollStrategy, Task, TextLayout, UniformListScrollHandle};
 use input::Input;
 use std::{
     io,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
+#[derive(Clone)]
 enum Action {
     Game,
     Launcher {
@@ -30,7 +36,7 @@ enum Action {
         mode: LaunchMode,
         previous: Option<PathBuf>,
     },
-    Export(Vec<u8>),
+    Export(Arc<[u8]>),
     Shortcut {
         game: PathBuf,
         id: String,
@@ -60,6 +66,32 @@ impl Action {
     }
 }
 
+/// A Windows dialog or a check that is still running. Any change to the picker
+/// drops it, so its result can never reach a different choice.
+struct Job {
+    status: &'static str,
+    _cancel: Cancel,
+    _task: Task<()>,
+}
+
+/// Tells the other thread that nobody waits for its work anymore.
+#[derive(Default)]
+struct Cancel(Arc<AtomicBool>);
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Folder(PathBuf),
+    Replace(PathBuf),
+    Program(PathBuf),
+    Saved,
+}
+
 pub(crate) struct Picker {
     action: Action,
     folder: Option<PathBuf>,
@@ -69,8 +101,13 @@ pub(crate) struct Picker {
     selected: Option<usize>,
     default_name: String,
     input: Input,
+    layouts: Vec<(usize, TextLayout)>,
     error: Option<String>,
+    job: Option<Job>,
     replace: Option<PathBuf>,
+    /// The highlighted answer to the replace question. Starts at Back, so a
+    /// second Enter on an existing name can't overwrite it.
+    confirm: bool,
 }
 
 impl Picker {
@@ -99,7 +136,11 @@ impl Picker {
     }
 
     pub fn export(folder: PathBuf, csv: Vec<u8>) -> Self {
-        Self::new(Action::Export(csv), Some(folder), files::export_name())
+        Self::new(
+            Action::Export(csv.into()),
+            Some(folder),
+            files::export_name(),
+        )
     }
 
     fn new(action: Action, folder: Option<PathBuf>, name: String) -> Self {
@@ -114,8 +155,11 @@ impl Picker {
             selected: None,
             default_name: name,
             input,
+            layouts: Vec::new(),
             error: None,
+            job: None,
             replace: None,
+            confirm: false,
         }
     }
 
@@ -148,13 +192,19 @@ impl Picker {
         self.folder = folder;
         self.rows = None;
         self.scan = None;
-        self.selected = None;
-        self.error = None;
+        self.edited();
         self.replace = None;
         self.scroll = Default::default();
         if self.action.is_executable() || self.input.text.contains(['\\', '/']) {
             self.input.select(self.default_name.clone());
         }
+    }
+
+    /// The name or folder changed. Forget everything about the previous choice.
+    fn edited(&mut self) {
+        self.job = None;
+        self.selected = None;
+        self.error = None;
     }
 
     fn up(&mut self) {
@@ -168,13 +218,15 @@ impl Picker {
 
     fn address(&mut self) {
         if let Some(folder) = &self.folder {
-            self.selected = None;
-            self.input.select(folder.display().to_string());
+            let folder = folder.display().to_string();
+            self.edited();
+            self.input.select(folder);
         }
     }
 
     fn select(&mut self, index: usize) {
         if let Some(entry) = self.rows.as_ref().and_then(|rows| rows.get(index)) {
+            self.job = None;
             self.selected = Some(index);
             self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
             self.error = None;
@@ -195,58 +247,81 @@ impl Picker {
         files::resolve_path(self.folder.as_deref(), &self.input.text)
     }
 
-    fn windows(&self, model: &Controller, window: &Window) -> io::Result<Option<PathBuf>> {
-        let owner = platform::hwnd(window);
-        match &self.action {
-            Action::Game | Action::Launcher { .. } => {
-                platform::choose_exe(owner, self.folder.as_deref())
-            }
-            Action::Shortcut { game, .. } => platform::choose_shortcut(owner, game),
-            Action::Export(_) => {
-                platform::choose_csv(owner, self.folder.as_deref().unwrap_or(&model.folder))
-            }
+    fn dialog(&self, root: &Path) -> FileDialog {
+        let (title, filter, name) = match &self.action {
+            Action::Game | Action::Launcher { .. } => (
+                "Select the game's executable",
+                "Windows games (*.exe)",
+                String::new(),
+            ),
+            Action::Export(_) => (
+                "Export frame times",
+                "CSV files (*.csv)",
+                self.default_name.clone(),
+            ),
+            Action::Shortcut { .. } => (
+                "Create game shortcut",
+                "Windows shortcut (*.lnk)",
+                self.default_name.clone(),
+            ),
+        };
+        FileDialog {
+            save: !self.action.is_executable(),
+            title: tr(title).to_owned(),
+            filter: tr(filter),
+            extension: self.action.extension(),
+            name,
+            // Windows opens the Desktop or the last used folder for shortcuts.
+            folder: match &self.action {
+                Action::Shortcut { .. } => None,
+                Action::Export(_) => self.folder.clone().or_else(|| Some(root.to_owned())),
+                _ => self.folder.clone(),
+            },
         }
     }
 
-    // A successful result closes the picker only when the action is complete.
-    fn accept(&mut self, model: &mut Controller, native: Option<&Window>) -> io::Result<bool> {
-        // Drive roots can be disconnected. Let the background scan determine
-        // their availability rather than waiting for metadata on this thread.
-        if native.is_none()
-            && self.replace.is_none()
-            && let Some(entry) = self.selected().filter(|entry| entry.directory)
-        {
-            self.navigate(Some(entry.path.clone()));
-            return Ok(false);
-        }
-        let confirmed = self.replace.take();
-        let mut path = if let Some(window) = native {
-            let Some(path) = self.windows(model, window)? else {
-                return Ok(false);
-            };
-            path
-        } else if let Some(path) = &confirmed {
-            path.clone()
-        } else {
-            self.path()?
-        };
-        if path.is_dir() {
-            self.input.select(self.default_name.clone());
-            self.navigate(Some(path));
-            return Ok(false);
-        }
-        files::validate_extension(&mut path, self.action.extension())?;
-        match &self.action {
-            Action::Game | Action::Launcher { .. } => {
-                if GameImage::inspect(&path).is_err()
-                    || same_path(&path, &model.folder.join("ButterCap.exe"))
-                {
-                    let message = match self.action {
-                        Action::Game => "Choose the game’s local 32-bit or 64-bit EXE.",
-                        _ => tr("Choose a readable local launcher EXE."),
+    fn wait_for(
+        &mut self,
+        choice: Task<io::Result<Option<PathBuf>>>,
+        cancel: Cancel,
+        cx: &mut Context<Desktop>,
+    ) {
+        self.error = None;
+        self.job = Some(Job {
+            status: "",
+            _cancel: cancel,
+            _task: cx.spawn(async move |this, cx| {
+                let choice = choice.await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(picker) = &mut this.model.picker else {
+                        return;
                     };
-                    return Err(io::Error::other(message.to_owned()));
-                }
+                    picker.job = None;
+                    match choice {
+                        Ok(Some(path)) => start_check(this, path, true, cx),
+                        Ok(None) => {}
+                        Err(e) => picker.error = Some(e.to_string()),
+                    }
+                    cx.notify();
+                });
+            }),
+        });
+    }
+
+    // A successful result closes the picker only when the action is complete.
+    fn apply(&mut self, model: &mut Controller, outcome: Outcome) -> io::Result<bool> {
+        match outcome {
+            Outcome::Folder(path) => {
+                self.input.select(self.default_name.clone());
+                self.navigate(Some(path));
+                return Ok(false);
+            }
+            Outcome::Replace(path) => {
+                self.replace = Some(path);
+                self.confirm = false;
+                return Ok(false);
+            }
+            Outcome::Program(path) => {
                 if let Action::Launcher {
                     game,
                     mode,
@@ -271,45 +346,173 @@ impl Picker {
                     model.add_game(&path);
                 }
             }
-            Action::Export(csv) => {
-                let exists = path.try_exists()?;
-                if exists && confirmed.is_none() && native.is_none() {
-                    self.replace = Some(path);
-                    return Ok(false);
-                }
-                files::save_csv(&path, csv, exists)?;
-                model.inform("Frame times saved.");
-            }
-            Action::Shortcut { game, id } => {
-                if path.try_exists()? {
-                    return Err(io::Error::other(
-                        "A shortcut already exists. Choose a new name.",
-                    ));
-                }
-                model.finish_shortcut(game, id, path)?;
-            }
+            Outcome::Saved => match &self.action {
+                Action::Shortcut { .. } => model.shortcut_created(),
+                _ => model.inform("Frame times saved."),
+            },
         }
         Ok(true)
     }
 }
 
-fn submit(model: &mut Controller, native: Option<&Window>) {
+/// Check the chosen path and save to it. Every step can wait for a sleeping
+/// disk or an offline server, so never call this on the UI thread. `asked` means
+/// that the person already agreed to replace exactly this path.
+fn check(
+    action: &Action,
+    own: &Path,
+    mut path: PathBuf,
+    asked: bool,
+    cancelled: &Arc<AtomicBool>,
+) -> io::Result<Outcome> {
+    if path.is_dir() {
+        return Ok(Outcome::Folder(path));
+    }
+    let chosen = path.clone();
+    files::validate_extension(&mut path, action.extension())?;
+    match action {
+        Action::Game | Action::Launcher { .. } => {
+            let message = match action {
+                Action::Game => "Choose the game’s local 32-bit or 64-bit EXE.",
+                _ => "Choose a readable local launcher EXE.",
+            };
+            let image = GameImage::inspect(&path).map_err(|_| io::Error::other(message))?;
+            if same_path(
+                image.image(),
+                &buttercap_controller::resolve_local_path(own),
+            ) {
+                return Err(io::Error::other(message));
+            }
+            Ok(Outcome::Program(image.image().to_owned()))
+        }
+        Action::Export(csv) => {
+            let exists = path.try_exists()?;
+            // The Windows dialog asked about the name as typed. In quotation
+            // marks that name can still lack the extension added above.
+            if exists && !(asked && path == chosen) {
+                return Ok(Outcome::Replace(path));
+            }
+            files::save_csv(&path, csv, exists, cancelled)?;
+            Ok(Outcome::Saved)
+        }
+        Action::Shortcut { game, id } => {
+            if path.try_exists()? {
+                return Err(io::Error::other(
+                    "A shortcut already exists. Choose a new name.",
+                ));
+            }
+            shortcut::create(path, game, id, cancelled.clone())?;
+            Ok(Outcome::Saved)
+        }
+    }
+}
+
+fn submit(this: &mut Desktop, cx: &mut Context<Desktop>) {
+    let Some(picker) = &mut this.model.picker else {
+        return;
+    };
+    if picker.job.is_some() {
+        return;
+    }
+    picker.error = None;
+    if let Some(path) = picker.replace.clone() {
+        start_check(this, path, true, cx);
+        return;
+    }
+    // Drive roots can be disconnected. Let the background scan determine
+    // their availability rather than checking them here first.
+    if let Some(entry) = picker.selected().filter(|entry| entry.directory) {
+        let folder = entry.path.clone();
+        picker.navigate(Some(folder));
+        return;
+    }
+    match picker.path() {
+        Ok(path) => start_check(this, path, false, cx),
+        Err(e) => picker.error = Some(e.to_string()),
+    }
+}
+
+fn start_check(this: &mut Desktop, path: PathBuf, asked: bool, cx: &mut Context<Desktop>) {
+    let model = &mut this.model;
     let Some(mut picker) = model.picker.take() else {
         return;
     };
-    picker.error = None;
-    match picker.accept(model, native) {
-        Ok(true) => return,
-        Ok(false) => {}
-        Err(e) => picker.error = Some(e.to_string()),
+    let ready = match &picker.action {
+        Action::Shortcut { game, id } => model.can_create_shortcut(game, id),
+        _ => Ok(()),
+    };
+    if let Err(e) = ready {
+        picker.error = Some(e.to_string());
+    } else {
+        let action = picker.action.clone();
+        let own = model.folder.join("ButterCap.exe");
+        let cancel = Cancel::default();
+        let cancelled = cancel.0.clone();
+        let checked = cx
+            .background_executor()
+            .spawn_blocking(move || check(&action, &own, path, asked, &cancelled));
+        picker.job = Some(Job {
+            status: if picker.action.is_executable() {
+                "Checking…"
+            } else {
+                "Saving…"
+            },
+            _cancel: cancel,
+            _task: cx.spawn(async move |this, cx| {
+                let outcome = checked.await;
+                let _ = this.update(cx, |this, cx| {
+                    finish(&mut this.model, outcome);
+                    cx.notify();
+                });
+            }),
+        });
     }
     model.picker = Some(picker);
 }
 
+fn finish(model: &mut Controller, outcome: io::Result<Outcome>) {
+    let Some(mut picker) = model.picker.take() else {
+        return;
+    };
+    picker.job = None;
+    match outcome.and_then(|outcome| picker.apply(model, outcome)) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => {
+            picker.replace = None;
+            // The language is only known on this thread.
+            picker.error = Some(tr(&e.to_string()).to_owned());
+        }
+    }
+    model.picker = Some(picker);
+}
+
+/// Open the Windows dialog with ButterCap's window as its owner.
+fn windows(this: &mut Desktop, cx: &mut Context<Desktop>) {
+    let owner = this.owner;
+    let Some(picker) = &mut this.model.picker else {
+        return;
+    };
+    if picker.job.is_some() || picker.replace.is_some() {
+        return;
+    }
+    let cancel = Cancel::default();
+    let choice =
+        picker
+            .dialog(&this.model.folder)
+            .open(owner, cancel.0.clone(), cx.background_executor());
+    picker.wait_for(choice, cancel, cx);
+}
+
+/// Leave the replace question or close the picker, and drop any running job.
 fn cancel(model: &mut Controller) {
-    if let Some(picker) = &mut model.picker
-        && picker.replace.take().is_none()
-    {
-        model.picker = None;
+    if let Some(picker) = &mut model.picker {
+        picker.job = None;
+        if picker.replace.take().is_none() {
+            model.picker = None;
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

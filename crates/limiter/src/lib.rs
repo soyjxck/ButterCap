@@ -165,7 +165,7 @@ impl Limiter {
         let released = if handled {
             now
         } else {
-            now.and_then(|now| self.timer.until(deadline, now))
+            now.and_then(|now| self.timer.until(deadline, now, self.schedule.period()))
         };
         let Some(released) = released else {
             self.reset();

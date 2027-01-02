@@ -1,4 +1,8 @@
 //! Short, opt-in checks against one exact game process already opened by the user.
+use crate::{
+    compatibility,
+    runtime_game::{REQUEST, SAMPLE_COUNT, check_rate, with_status},
+};
 use anyhow::{Context, Result, ensure};
 use buttercap_controller::{GameImage, same_path};
 use buttercap_ipc::Host;
@@ -17,8 +21,6 @@ use windows_sys::Win32::{
     },
 };
 
-const REQUEST: u32 = 30_000;
-const SAMPLE_COUNT: usize = 60;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub fn run(root: &Path, cases: &[String]) -> Result<()> {
@@ -40,8 +42,21 @@ pub fn run(root: &Path, cases: &[String]) -> Result<()> {
         image.image().display()
     );
 
-    let folder = root.join("artifacts/ButterCap");
+    // The selection is valid, so a build is worth its time. Loading the hook
+    // checks the process path again.
     let host = Host::new().context("Close ButterCap before runtime-attach checks")?;
+    // Every build gets its own path, so Windows would load a second hook
+    // beside one that is already there. An open client reconnects in a second.
+    let reconnect = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < reconnect {
+        ensure!(
+            !host.sessions().iter().any(|session| session.pid == pid)
+                && !host.runtimes().iter().any(|runtime| runtime.pid == pid),
+            "PID {pid} already has a ButterCap integration. Restart the game to test this build."
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let folder = compatibility::stage_hook(root, image.bits())?;
     host.set_limit(image.image(), REQUEST);
     let result = (|| {
         image
@@ -49,7 +64,8 @@ pub fn run(root: &Path, cases: &[String]) -> Result<()> {
             .context("Could not load the runtime hook into the selected game process")?;
         println!("Attached to {} (PID {pid})", image.image().display());
         measure(&host, pid)
-    })();
+    })()
+    .map_err(|error| with_status(error, &host, pid));
     host.set_limit(image.image(), 0);
     result
 }
@@ -84,6 +100,7 @@ fn measure(host: &Host, pid: u32) -> Result<()> {
             let reading = session.read(REQUEST);
             if reading.applied && reading.receiving && reading.frames.samples.len() >= SAMPLE_COUNT
             {
+                check_rate(reading.frames.fps)?;
                 println!(
                     "PASS {}: {} frames, {:.3} FPS, {:.3} ms average wait, {} dropped intervals",
                     session.source,

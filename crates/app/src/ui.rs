@@ -1,10 +1,12 @@
 //! GPUI desktop lifecycle, shell events, keyboard routing and overlay focus.
 mod editor;
 mod limit;
+mod list;
 mod target;
 
 use editor::Selection;
 use limit::HeldStep;
+pub(crate) use target::{ATTACH_TIMEOUT, connection_hint, demo_starting, runtime_message};
 
 use crate::{
     chart, dial, dialogs, platform,
@@ -21,6 +23,8 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsIconic};
 
+const TICK: Duration = Duration::from_millis(42);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
     Themes,
@@ -36,11 +40,21 @@ pub struct Desktop {
     pub graph: chart::Graph,
     pub menu: Option<Menu>,
     pub language_open: bool,
+    pub(crate) question: Option<dialogs::Question>,
+    pub(crate) list: list::List,
     focus: FocusHandle,
-    overlay_focus: FocusHandle,
-    overlay_visible: bool,
+    /// Tracked by the panel or menu that is in front.
+    pub(crate) overlay_focus: FocusHandle,
+    // The picker temporarily replaces Game options in the render tree.
+    // Keep its openers' handles alive until it returns.
+    pub(crate) launcher_focus: FocusHandle,
+    pub(crate) shortcut_focus: FocusHandle,
+    // What had focus before each open panel or menu, the one in front last.
+    openers: Vec<Option<FocusHandle>>,
     edit_focus: FocusHandle,
     selection: Selection,
+    // What the limit switch showed when the mouse button went down.
+    pressed: Option<bool>,
     repeat: Option<HeldStep>,
     started: Instant,
     redraw: Instant,
@@ -117,22 +131,18 @@ impl Desktop {
             cx.notify();
         })
         .detach();
+        // A control can disappear while it has focus, as Attach does once it is
+        // pressed. Move on to its panel, or keys do nothing until a click.
+        cx.on_focus_lost(window, |this, window, cx| {
+            let next = window
+                .focus_lost_restore_target(cx)
+                .unwrap_or_else(|| this.focus.clone());
+            window.focus(&next, cx);
+        })
+        .detach();
         if !cfg!(test) {
             // The native tray, hotkeys and child lifetime must keep working while hidden.
-            cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(42))
-                        .await;
-                    if this
-                        .update_in(cx, |this, window, cx| this.tick(window, cx))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
+            every_tick(window, cx, Self::tick);
         }
         Self {
             shell: Default::default(),
@@ -141,11 +151,16 @@ impl Desktop {
             graph: Default::default(),
             menu: None,
             language_open: false,
+            question: None,
+            list: Default::default(),
             focus,
             overlay_focus: cx.focus_handle(),
-            overlay_visible: false,
+            launcher_focus: cx.focus_handle().tab_stop(true),
+            shortcut_focus: cx.focus_handle().tab_stop(true),
+            openers: Vec::new(),
             edit_focus,
             selection: Selection::default(),
+            pressed: None,
             repeat: None,
             started: Instant::now(),
             redraw: Instant::now(),
@@ -156,8 +171,10 @@ impl Desktop {
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // SAFETY: The handle belongs to this GPUI window for the duration of the update.
         let minimized = !self.owner.is_null() && unsafe { IsIconic(self.owner) != 0 };
-        let editing = self.edit_focus.is_focused(window)
-            || self.menu.is_some()
+        // The number field and an open menu keep their focus while a game is in
+        // front. They only count as in use while this window is.
+        let editing = window.is_window_active()
+            && (self.edit_focus.is_focused(window) || self.menu.is_some())
             || self.model.picker.is_some();
         let delay = self.model.tick(editing, minimized);
         let settings = &self.model.settings;
@@ -185,6 +202,7 @@ impl Desktop {
             || self.model.picker.is_some()
         {
             self.repeat = None;
+            self.pressed = None;
         }
         self.repeat_step(now, cx);
         if !minimized && now >= self.redraw {
@@ -200,29 +218,20 @@ impl Desktop {
     fn keyboard(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
+        let modifiers = stroke.modifiers;
+        if modifiers.alt && !modifiers.control && matches!(key, "f4" | "space") {
+            // Windows closes the window or opens its menu, even from a text field.
+            return;
+        }
         if self.model.picker.is_some() {
-            crate::picker::keyboard(self, event, window, cx);
+            // The picker leaves characters and Alt+F4 to Windows.
+            return crate::picker::keyboard(self, event, window, cx);
         } else if key == "tab" {
-            let advance = |window: &mut Window, cx: &mut App| {
-                if stroke.modifiers.shift {
-                    window.focus_prev(cx)
-                } else {
-                    window.focus_next(cx)
-                }
-            };
-            advance(window, cx);
-            // When a modal is up, Tab must never activate a dashboard control beneath it.
-            if self.overlay_visible && !self.overlay_focus.contains_focused(window, cx) {
-                window.focus(&self.overlay_focus, cx);
-                advance(window, cx);
-                if !self.overlay_focus.contains_focused(window, cx) {
-                    window.focus(&self.overlay_focus, cx);
-                }
-            }
+            self.move_focus(modifiers.shift, window, cx);
         } else if key == "escape" {
             if self.language_open {
                 self.language_open = false;
-            } else if self.menu.take().is_none() {
+            } else if self.question.take().is_none() && self.menu.take().is_none() {
                 if self.model.panel != Panel::Main {
                     self.model.close_panel();
                 } else if self.edit_focus.is_focused(window) {
@@ -238,12 +247,12 @@ impl Desktop {
             } else {
                 self.model.close_panel();
             }
-            window.focus(&self.focus, cx);
+            self.leave_field(window, cx);
         } else if self.model.panel != Panel::Main || self.menu.is_some() {
             return;
         } else if stroke.modifiers.control && matches!(key, "," | "l" | "s" | "o" | "r") {
             if key != "l" {
-                window.focus(&self.focus, cx);
+                self.leave_field(window, cx);
             }
             match key {
                 "," => self.model.panel = Panel::Settings,
@@ -263,6 +272,74 @@ impl Desktop {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    // Apply a typed rate before a panel opens. Any other control keeps the
+    // focus, so closing the panel can return to it.
+    fn leave_field(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn move_focus(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if back {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        let overlay = &self.overlay_focus;
+        if !self.openers.is_empty() && !overlay.contains_focused(window, cx) {
+            // Tab must never activate a dashboard control beneath a panel or
+            // menu. Wrap around the controls inside it instead.
+            let mut stops = Vec::new();
+            window.focus(overlay, cx);
+            loop {
+                window.focus_next(cx);
+                match window.focused(cx) {
+                    Some(stop)
+                        if overlay.contains(&stop, window) && stops.first() != Some(&stop) =>
+                    {
+                        stops.push(stop);
+                    }
+                    _ => break,
+                }
+            }
+            let next = if back { stops.last() } else { stops.first() };
+            window.focus(next.unwrap_or(overlay), cx);
+        }
+        self.list.reveal(window);
+    }
+
+    // Move focus into a panel or menu that opened, and back to the control that
+    // opened it afterwards. If that is gone, on_focus_lost finds another.
+    fn follow_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picking = self.model.picker.is_some();
+        let open = [
+            self.model.panel != Panel::Main,
+            picking,
+            self.menu.is_some(),
+            self.language_open,
+            self.question.is_some(),
+        ];
+        let depth = open.into_iter().filter(|open| *open).count();
+        let next = if depth > self.openers.len() {
+            self.openers.resize(depth, window.focused(cx));
+            Some(self.overlay_focus.clone())
+        } else if depth < self.openers.len() {
+            let opener = self.openers.drain(depth..).next().flatten();
+            Some(opener.unwrap_or_else(|| self.focus.clone()))
+        } else if depth > 0 && (picking || !self.overlay_focus.contains_focused(window, cx)) {
+            Some(self.overlay_focus.clone())
+        } else {
+            None
+        };
+        if let Some(next) = next {
+            window.focus(&next, cx);
+        }
+        if depth == 0 {
+            self.list = Default::default();
+        }
     }
 
     fn apply_action(&mut self, action: Action) {
@@ -304,6 +381,22 @@ impl Desktop {
     }
 }
 
+/// Call `step` for as long as the view exists. Skip a turn while the app is
+/// busy, such as behind a system dialog. Nothing else restarts this loop.
+fn every_tick<V: 'static>(
+    window: &Window,
+    cx: &mut Context<V>,
+    step: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) {
+    cx.spawn_in(window, async move |view, cx| {
+        while view.upgrade().is_some() {
+            cx.background_executor().timer(TICK).await;
+            let _ = view.update_in(cx, &step);
+        }
+    })
+    .detach();
+}
+
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
@@ -318,6 +411,9 @@ impl Render for Desktop {
         }
         if self.model.panel != Panel::Settings {
             self.language_open = false;
+        }
+        if self.model.panel != Panel::Running {
+            self.question = None;
         }
         let moving =
             self.model.receiving && active && (self.model.active.demo || window.is_window_active());
@@ -379,27 +475,17 @@ impl Render for Desktop {
             self.menu
                 .map(|menu| toolbar::menu(self, cx, menu, w, h, &layout))
         };
+        self.follow_panels(window, cx);
         if let Some(layer) = overlay {
-            if !self.overlay_visible
-                || !self.overlay_focus.contains_focused(window, cx)
-                || self.model.picker.is_some()
-            {
-                window.focus(&self.overlay_focus, cx);
-            }
-            self.overlay_visible = true;
             surface = surface.child(
                 div()
                     .absolute()
                     .inset_0()
-                    .track_focus(&self.overlay_focus)
                     .tab_group()
                     .tab_index(0)
                     .tab_stop(false)
                     .child(layer),
             );
-        } else if self.overlay_visible {
-            self.overlay_visible = false;
-            window.focus(&self.focus, cx);
         }
         surface
     }

@@ -7,6 +7,10 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Child,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use windows::{
     Win32::{
@@ -50,9 +54,15 @@ pub fn resolve(book: &Book, folder: &Path, id: &str) -> io::Result<(GameImage, L
     }
     let image = GameImage::inspect(path)?;
     if image.is_running()? {
-        return Err(io::Error::other(
+        return Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
             "The game is already running. Use Running games instead.",
         ));
+    }
+    if mode.uses_vulkan() || mode.uses_dxgi_proxy() || mode.uses_dxgi_injection() {
+        // The launch checks again. Refusing here as well keeps the reason in
+        // the error, so the window can explain which rule matched.
+        buttercap_controller::check_game(path)?;
     }
     Ok((image, mode, base))
 }
@@ -71,14 +81,13 @@ pub fn start(
     mode: LaunchMode,
     request: u32,
 ) -> io::Result<Child> {
-    let mut child = image.command(folder, mode, request)?.spawn()?;
+    let child = image.command(folder, mode, request)?.spawn()?;
     if mode.uses_dxgi_injection()
         && let Err(error) = image.inject_dxgi(child.id(), folder)
     {
-        let _ = child.kill();
-        let _ = child.wait();
+        // The game already started. A failed integration must not end it.
         return Err(io::Error::other(format!(
-            "Runtime graphics hook failed: {error}"
+            "Game started. ButterCap couldn’t connect. {error}"
         )));
     }
     Ok(child)
@@ -118,7 +127,12 @@ fn write_link(path: &Path, exe: &Path, game: &Path, id: &str) -> windows::core::
     }
 }
 
-pub fn create(destination: PathBuf, game: &Path, book: &Book) -> io::Result<()> {
+pub fn create(
+    destination: PathBuf,
+    game: &Path,
+    id: &str,
+    cancelled: Arc<AtomicBool>,
+) -> io::Result<()> {
     if !destination.is_absolute()
         || !destination
             .extension()
@@ -128,15 +142,16 @@ pub fn create(destination: PathBuf, game: &Path, book: &Book) -> io::Result<()> 
     }
     let exe = env::current_exe()?;
     let game = game.to_owned();
-    let id = book
-        .shortcut_id(&game)
-        .ok_or_else(|| io::Error::other("Save the game profile first."))?;
+    let id = id.to_owned();
     std::thread::spawn(move || {
         let file = tempfile::Builder::new()
             .suffix(".lnk")
             .tempfile_in(destination.parent().ok_or(io::ErrorKind::InvalidInput)?)?
             .into_temp_path();
         write_link(&file, &exe, &game, &id).map_err(io::Error::other)?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         file.persist_noclobber(destination).map_err(|e| e.error)
     })
     .join()
@@ -171,10 +186,13 @@ mod tests {
         .unwrap();
         assert_eq!(resolve(&book, dir.path(), &id).unwrap().2, 40_000);
         let link = dir.path().join("My Game.lnk");
-        create(link.clone(), &game, &book).unwrap();
+        let cancelled = |value| Arc::new(AtomicBool::new(value));
+        assert!(create(link.clone(), &game, &id, cancelled(true)).is_err());
+        assert!(!link.exists());
+        create(link.clone(), &game, &id, cancelled(false)).unwrap();
         book.set_launch_mode(&game, LaunchMode::Vulkan).unwrap();
         assert!(resolve(&book, dir.path(), &id).is_err());
-        assert!(create(link.clone(), &game, &book).is_err());
+        assert!(create(link.clone(), &game, &id, cancelled(false)).is_err());
         let _com = Apartment::init().unwrap();
         // SAFETY: Load the shortcut we just wrote into a local COM object.
         unsafe {

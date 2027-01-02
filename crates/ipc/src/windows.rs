@@ -49,7 +49,9 @@ use windows_sys::Win32::{
     },
 };
 
-pub(crate) const MAX_CLIENTS: usize = 16;
+/// The listener waits for every worker and the stop event at once, and
+/// WaitForMultipleObjects accepts no more than 64 handles.
+pub(crate) const MAX_CLIENTS: usize = 63;
 
 fn check(success: i32) -> io::Result<()> {
     if success == 0 {
@@ -143,6 +145,16 @@ impl Event {
         } else {
             Err(Error::last_os_error())
         }
+    }
+}
+
+/// Wait for a worker to end without asking for its result. When a process
+/// closes, Windows ends the other threads before any DLL hears about it, and
+/// `JoinHandle::join` panics for a thread that left no result.
+pub(crate) fn wait_for_exit(worker: &JoinHandle<()>) {
+    // SAFETY: the borrowed thread handle stays open during the wait.
+    unsafe {
+        WaitForSingleObject(worker.as_raw_handle(), INFINITE);
     }
 }
 

@@ -84,12 +84,15 @@ impl Desktop {
             }
             "a" if stroke.modifiers.control => sel.all(text),
             "c" | "x" if stroke.modifiers.control => {
-                cx.write_clipboard(
-                    ClipboardKind::Standard,
-                    ClipboardItem::new_string(text[range].to_owned()),
-                );
-                if key == "x" {
-                    sel.replace(text, "");
+                // An empty copy would clear what is on the clipboard.
+                if !range.is_empty() {
+                    cx.write_clipboard(
+                        ClipboardKind::Standard,
+                        ClipboardItem::new_string(text[range].to_owned()),
+                    );
+                    if key == "x" {
+                        sel.replace(text, "");
+                    }
                 }
             }
             "v" if stroke.modifiers.control => {

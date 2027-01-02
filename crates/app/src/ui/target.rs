@@ -3,23 +3,75 @@ use super::{Desktop, Layout, Menu};
 use crate::{
     i18n::tr,
     state::Controller,
-    theme::{Glyph, Kind, button, glyph, hint, label, measure},
+    theme::{Glyph, Kind, button, glyph, hint, label, measure, readable},
 };
 use buttercap_controller::same_path;
+use buttercap_ipc::RuntimeStatus;
 use gpui::{prelude::*, *};
 
-fn status(model: &Controller) -> (&'static str, u32) {
+pub(crate) const ATTACH_TIMEOUT: &str =
+    "No reply from the game after 10 s. The limit is unconfirmed.";
+
+pub(crate) fn runtime_message(status: RuntimeStatus) -> &'static str {
+    match status {
+        RuntimeStatus::Starting => "Connected. Starting the graphics integration…",
+        RuntimeStatus::WaitingForFrames => "Connected. Waiting for the game to present frames…",
+        RuntimeStatus::DxgiUnavailable => {
+            "DirectX frame timing is unavailable. No frames received."
+        }
+        RuntimeStatus::DxgiSurfaceUnavailable => "DirectX couldn’t create a test display surface.",
+        RuntimeStatus::DxgiIncompatible => {
+            "ButterCap couldn’t verify the DirectX presentation layer."
+        }
+        RuntimeStatus::NoRenderer => "ButterCap couldn’t start a supported graphics integration.",
+        RuntimeStatus::AddonDeclined => "ReShade declined the ButterCap add-on.",
+        RuntimeStatus::NonBlocking => "The game requested nonblocking frames. Pacing is paused.",
+        RuntimeStatus::LimiterUnavailable => {
+            "The limiter couldn’t start. Retrying on the next frames…"
+        }
+    }
+}
+
+pub(crate) fn connection_hint(model: &Controller) -> Option<&'static str> {
+    model
+        .active_runtime()
+        .map(|(_, status)| runtime_message(status))
+        .or_else(|| model.active_attach_timeout().map(|_| ATTACH_TIMEOUT))
+        .or_else(|| {
+            model
+                .several_copies()
+                .then_some("Several copies of this game are running. Choose one in Running games.")
+        })
+}
+
+pub(crate) fn demo_starting(model: &Controller) -> bool {
+    model.active.demo && model.active.session.is_none() && model.demo.is_some() && !model.stopping
+}
+
+pub(super) fn status(model: &Controller) -> (&'static str, u32) {
     let c = model.theme.colors();
     if model.frozen() {
         ("Frozen", c.secondary)
     } else if model.detached() {
         ("Detached", c.secondary)
+    } else if let Some((_, runtime)) = model.active_runtime() {
+        match runtime {
+            RuntimeStatus::Starting => ("Starting", c.secondary),
+            RuntimeStatus::WaitingForFrames => ("Waiting", c.secondary),
+            _ => ("No frames", c.warning),
+        }
+    } else if model.active_attach_timeout().is_some() {
+        ("No connection", c.warning)
+    } else if model.several_copies() {
+        ("Several copies", c.secondary)
     } else if model.detected().is_some() {
         ("Detected", c.secondary)
     } else if model.steam_waiting() {
         ("Steam detected", c.secondary)
     } else if !model.mode().live() {
         ("Launch only", c.secondary)
+    } else if demo_starting(model) {
+        ("Starting", c.secondary)
     } else if model.active.session.is_none()
         && let Some(age) = model.launch_age()
     {
@@ -46,8 +98,14 @@ fn session_message(model: &Controller) -> &'static str {
         "Graph frozen  ·  The limiter keeps running."
     } else if model.detached() {
         "Choose Attach to resume live control."
+    } else if let Some(message) = connection_hint(model) {
+        message
     } else if model.steam_waiting() {
         "Steam reports this title running. Waiting for a ButterCap connection."
+    } else if model.detected().is_some() {
+        "Click Attach to connect"
+    } else if demo_starting(model) {
+        "Waiting for the next frame…"
     } else if let Some(session) = &model.active.session {
         if matches!(
             session.source,
@@ -136,9 +194,8 @@ impl Desktop {
         };
 
         let size = 25. * scale;
-        layout
-            .row(0.078, 40. * scale)
-            .id("session-status")
+        let row = layout.row(0.078, 40. * scale).id("session-status");
+        readable(row, format!("{}, {subtitle}", tr(state)))
             .gap(px(13. * scale))
             .pl(px(5. * scale))
             .tooltip(hint(status_hint(model, detail), theme))

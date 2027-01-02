@@ -5,6 +5,7 @@
 use super::{
     install_address, method,
     pacing::{Frame, on_present},
+    surface::Target,
     system_library,
 };
 use std::{
@@ -59,6 +60,11 @@ static ORIGINALS: [Originals; 5] = [const {
     }
 }; 5];
 
+// The surface whose last paced call found the display busy. The game repeats
+// that call until it succeeds, and every attempt belongs to the same frame.
+static BUSY: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+const DDERR_WASSTILLDRAWING: HRESULT = HRESULT(0x8876_021c_u32 as i32);
+
 #[derive(Clone, Copy)]
 enum Operation {
     Flip,
@@ -67,13 +73,12 @@ enum Operation {
 }
 
 impl Operation {
-    fn may_wait(self, flags: u32, modern: bool) -> bool {
-        // Do not pace poll/retry calls, fills or compositing passes. Older
-        // surface interfaces require an explicit WAIT for synchronous work.
+    fn may_wait(self, flags: u32) -> bool {
+        // Do not pace explicit nonblocking calls, fills or compositing passes.
+        // Windows runs all surface interfaces through the same functions, and
+        // older ones poll without a flag. Flip and Blt therefore need no WAIT.
         match self {
-            Self::Flip => {
-                flags & DDFLIP_DONOTWAIT as u32 == 0 && (modern || flags & DDFLIP_WAIT as u32 != 0)
-            }
+            Self::Flip => flags & DDFLIP_DONOTWAIT as u32 == 0,
             Self::Blt => {
                 flags
                     & (DDBLT_DONOTWAIT
@@ -99,7 +104,6 @@ impl Operation {
                         | DDBLT_KEYSRC
                         | DDBLT_KEYSRCOVERRIDE) as u32
                     == 0
-                    && (modern || flags & DDBLT_WAIT as u32 != 0)
             }
             Self::BltFast => {
                 flags & (DDBLTFAST_DONOTWAIT | DDBLTFAST_SRCCOLORKEY | DDBLTFAST_DESTCOLORKEY) == 0
@@ -137,22 +141,55 @@ unsafe fn caps(surface: *mut c_void) -> Option<u32> {
         .then_some(caps.dwCaps)
 }
 
-unsafe fn frame<const I: usize>(
+#[derive(Debug, PartialEq, Eq)]
+enum Attempt {
+    /// A new frame for the display.
+    First,
+    /// The same frame again, after the display was busy.
+    Retry,
+    NotAFrame,
+}
+
+unsafe fn attempt(op: Operation, this: *mut c_void, src: *mut c_void, flags: u32) -> Attempt {
+    if op.may_wait(flags)
+        && (matches!(op, Operation::Flip) || (!src.is_null() && src != this))
+        && unsafe { caps(this) }.is_some_and(|caps| op.presents(caps))
+    {
+        if BUSY.load(Ordering::Relaxed) == this {
+            Attempt::Retry
+        } else {
+            Attempt::First
+        }
+    } else {
+        Attempt::NotAFrame
+    }
+}
+
+/// Pace the first attempt at a frame. A retry neither waits nor counts again.
+unsafe fn present(
     op: Operation,
     this: *mut c_void,
     src: *mut c_void,
     flags: u32,
-) -> Frame {
-    if op.may_wait(flags, I == 0)
-        && (matches!(op, Operation::Flip) || (!src.is_null() && src != this))
-        && unsafe { caps(this) }.is_some_and(|caps| op.presents(caps))
-    {
+    original: impl FnOnce() -> HRESULT,
+) -> HRESULT {
+    // SAFETY: The detour received these live surfaces from the game.
+    let attempt = unsafe { attempt(op, this, src, flags) };
+    let frame = if attempt == Attempt::First {
         Frame::DirectDraw
     } else {
         // Enter the same nesting guard even for no-wait calls. A runtime can
         // implement one method in terms of another or translate it to DXGI.
         Frame::PassThrough
+    };
+    let result = HRESULT(on_present(frame, Target::Only, || original().0));
+    // An explicit nonblocking call can find the display busy too. It was never
+    // paced, so the waiting call that follows it still has to be.
+    if attempt != Attempt::NotAFrame {
+        let busy = result == DDERR_WASSTILLDRAWING;
+        BUSY.store(if busy { this } else { null_mut() }, Ordering::Relaxed);
     }
+    result
 }
 
 unsafe extern "system" fn flip<const I: usize>(
@@ -162,10 +199,11 @@ unsafe extern "system" fn flip<const I: usize>(
 ) -> HRESULT {
     // SAFETY: install_address publishes this slot before enabling its hook.
     let original: Flip = unsafe { transmute(ORIGINALS[I].flip.load(Ordering::Acquire)) };
-    let event = unsafe { frame::<I>(Operation::Flip, this, target, flags) };
-    HRESULT(on_present(event, || unsafe {
-        original(this, target, flags).0
-    }))
+    unsafe {
+        present(Operation::Flip, this, target, flags, || {
+            original(this, target, flags)
+        })
+    }
 }
 
 unsafe extern "system" fn blt<const I: usize>(
@@ -177,10 +215,11 @@ unsafe extern "system" fn blt<const I: usize>(
     fx: *mut DDBLTFX,
 ) -> HRESULT {
     let original: Blt = unsafe { transmute(ORIGINALS[I].blt.load(Ordering::Acquire)) };
-    let event = unsafe { frame::<I>(Operation::Blt, this, src, flags) };
-    HRESULT(on_present(event, || unsafe {
-        original(this, dst, src, rect, flags, fx).0
-    }))
+    unsafe {
+        present(Operation::Blt, this, src, flags, || {
+            original(this, dst, src, rect, flags, fx)
+        })
+    }
 }
 
 unsafe extern "system" fn fast<const I: usize>(
@@ -192,10 +231,11 @@ unsafe extern "system" fn fast<const I: usize>(
     flags: u32,
 ) -> HRESULT {
     let original: BltFast = unsafe { transmute(ORIGINALS[I].fast.load(Ordering::Acquire)) };
-    let event = unsafe { frame::<I>(Operation::BltFast, this, src, flags) };
-    HRESULT(on_present(event, || unsafe {
-        original(this, x, y, src, rect, flags).0
-    }))
+    unsafe {
+        present(Operation::BltFast, this, src, flags, || {
+            original(this, x, y, src, rect, flags)
+        })
+    }
 }
 
 unsafe fn offscreen(window: HWND) -> Option<(IDirectDraw7, IDirectDrawSurface7)> {
@@ -340,12 +380,11 @@ mod tests {
 
     #[test]
     fn nonblocking_calls_and_compositing_bypass_the_limiter() {
-        assert!(Operation::Flip.may_wait(0, true));
-        assert!(!Operation::Flip.may_wait(0, false));
-        assert!(Operation::Flip.may_wait(DDFLIP_WAIT as u32, false));
-        assert!(!Operation::Flip.may_wait(DDFLIP_DONOTWAIT as u32, true));
-        assert!(Operation::Blt.may_wait(0, true));
-        assert!(Operation::Blt.may_wait(DDBLT_WAIT as u32, false));
+        assert!(Operation::Flip.may_wait(0));
+        assert!(Operation::Flip.may_wait(DDFLIP_WAIT as u32));
+        assert!(!Operation::Flip.may_wait(DDFLIP_DONOTWAIT as u32));
+        assert!(Operation::Blt.may_wait(0));
+        assert!(Operation::Blt.may_wait(DDBLT_WAIT as u32));
         for flag in [
             DDBLT_DONOTWAIT,
             DDBLT_ASYNC,
@@ -359,12 +398,93 @@ mod tests {
             DDBLT_ZBUFFER,
             DDBLT_ZBUFFERSRCOVERRIDE,
         ] {
-            for modern in [false, true] {
-                assert!(!Operation::Blt.may_wait((DDBLT_WAIT | flag) as u32, modern));
-            }
+            assert!(!Operation::Blt.may_wait((DDBLT_WAIT | flag) as u32));
         }
-        assert!(Operation::BltFast.may_wait(DDBLTFAST_WAIT, false));
-        assert!(!Operation::BltFast.may_wait(DDBLTFAST_DONOTWAIT | DDBLTFAST_WAIT, true));
+        assert!(!Operation::BltFast.may_wait(0));
+        assert!(Operation::BltFast.may_wait(DDBLTFAST_WAIT));
+        assert!(!Operation::BltFast.may_wait(DDBLTFAST_DONOTWAIT | DDBLTFAST_WAIT));
+    }
+
+    /// Just enough of a surface for the callbacks: its vtable and GetCaps.
+    #[repr(C)]
+    pub(crate) struct FakeSurface {
+        vtable: *const [*const c_void; SLOTS],
+        caps: u32,
+    }
+
+    const SLOTS: usize = size_of::<IDirectDrawSurface7_Vtbl>() / size_of::<usize>();
+
+    impl FakeSurface {
+        pub(crate) fn new(caps: i32) -> Box<Self> {
+            unsafe extern "system" fn get_caps(this: *mut c_void, caps: *mut DDSCAPS2) -> HRESULT {
+                unsafe { (*caps).dwCaps = (*this.cast::<FakeSurface>()).caps };
+                HRESULT(0)
+            }
+            let mut vtable = [std::ptr::null(); SLOTS];
+            let slot = offset_of!(IDirectDrawSurface7_Vtbl, GetCaps) / size_of::<usize>();
+            vtable[slot] = get_caps as *const c_void;
+            Box::new(Self {
+                vtable: Box::leak(Box::new(vtable)),
+                caps: caps as u32,
+            })
+        }
+
+        pub(crate) fn as_raw(&self) -> *mut c_void {
+            std::ptr::from_ref(self).cast_mut().cast()
+        }
+    }
+
+    #[test]
+    fn a_retry_after_a_busy_display_belongs_to_the_same_frame() {
+        const DDERR_SURFACELOST: HRESULT = HRESULT(0x8876_01c2_u32 as i32);
+        let chain = FakeSurface::new(DDSCAPS_PRIMARYSURFACE | DDSCAPS_FLIP);
+        let plain = FakeSurface::new(DDSCAPS_PRIMARYSURFACE);
+        let image = FakeSurface::new(DDSCAPS_OFFSCREENPLAIN);
+        let polling = DDFLIP_DONOTWAIT as u32;
+        // SAFETY: The callbacks only read the capabilities of these surfaces.
+        let next = |surface: &FakeSurface, flags| unsafe {
+            attempt(Operation::Flip, surface.as_raw(), null_mut(), flags)
+        };
+        let flip = |surface: &FakeSurface, flags, result: HRESULT| unsafe {
+            let op = Operation::Flip;
+            assert_eq!(
+                present(op, surface.as_raw(), null_mut(), flags, || result),
+                result
+            );
+        };
+        // The DirectX SDK sample calls Flip(NULL, 0) until it succeeds.
+        for _ in 0..3 {
+            assert_eq!(next(&chain, 0), Attempt::First);
+            for _ in 0..5 {
+                flip(&chain, 0, DDERR_WASSTILLDRAWING);
+                assert_eq!(next(&chain, 0), Attempt::Retry);
+            }
+            flip(&chain, 0, HRESULT(0));
+        }
+        // Any other result ends the frame as well.
+        flip(&chain, 0, DDERR_WASSTILLDRAWING);
+        flip(&chain, 0, DDERR_SURFACELOST);
+        assert_eq!(next(&chain, 0), Attempt::First);
+        // A game can poll without waiting and then flip for real. Only the
+        // waiting call is paced, so it must not pass for a retry.
+        flip(&chain, polling, DDERR_WASSTILLDRAWING);
+        assert_eq!(next(&chain, polling), Attempt::NotAFrame);
+        assert_eq!(next(&chain, 0), Attempt::First);
+
+        // Copies follow the same rule, each surface on its own.
+        let copy = |target: &FakeSurface| unsafe {
+            attempt(Operation::Blt, target.as_raw(), image.as_raw(), 0)
+        };
+        let result = unsafe {
+            present(Operation::Blt, plain.as_raw(), image.as_raw(), 0, || {
+                DDERR_WASSTILLDRAWING
+            })
+        };
+        assert_eq!(result, DDERR_WASSTILLDRAWING);
+        assert_eq!(copy(&plain), Attempt::Retry);
+        assert_eq!(next(&chain, 0), Attempt::First);
+        assert_eq!(copy(&image), Attempt::NotAFrame);
+        BUSY.store(null_mut(), Ordering::Relaxed);
     }
 
     #[test]
@@ -514,14 +634,11 @@ mod tests {
             let wait = DDBLT_WAIT as u32;
             unsafe {
                 assert_eq!(caps(dst), caps(surface.as_raw()));
-                assert!(matches!(
-                    frame::<I>(Operation::Blt, dst, src, wait),
-                    Frame::PassThrough
-                ));
-                assert!(matches!(
-                    frame::<I>(Operation::BltFast, dst, src, DDBLTFAST_WAIT),
-                    Frame::PassThrough
-                ));
+                assert_eq!(attempt(Operation::Blt, dst, src, wait), Attempt::NotAFrame);
+                assert_eq!(
+                    attempt(Operation::BltFast, dst, src, DDBLTFAST_WAIT),
+                    Attempt::NotAFrame
+                );
                 let expected = (methods.blt)(dst, &mut target, src, &mut source, wait, null_mut());
                 expected.ok().unwrap();
                 fill(surface, None, 0);
@@ -611,23 +728,20 @@ mod tests {
                     let primary = primary.cast::<$interface>().unwrap();
                     let vtable = dst.vtable();
                     let classify = |op, from: &$interface, flags| unsafe {
-                        frame::<$index>(op, primary.as_raw(), from.as_raw(), flags)
+                        attempt(op, primary.as_raw(), from.as_raw(), flags)
                     };
-                    for (op, wait) in [
+                    for (op, flags) in [
+                        (Operation::Blt, 0),
                         (Operation::Blt, DDBLT_WAIT as u32),
                         (Operation::BltFast, DDBLTFAST_WAIT),
                     ] {
-                        assert!(matches!(classify(op, &src, wait), Frame::DirectDraw));
-                        assert!(matches!(classify(op, &primary, wait), Frame::PassThrough));
+                        assert_eq!(classify(op, &src, flags), Attempt::First);
+                        assert_eq!(classify(op, &primary, flags), Attempt::NotAFrame);
                     }
                     assert_eq!(
-                        matches!(classify(Operation::Blt, &src, 0), Frame::DirectDraw),
-                        $index == 0
-                    );
-                    assert!(matches!(
                         classify(Operation::Blt, &src, (DDBLT_WAIT | DDBLT_ALPHASRC) as u32),
-                        Frame::PassThrough
-                    ));
+                        Attempt::NotAFrame
+                    );
                     unsafe {
                         copies::<$index>(
                             &surface,

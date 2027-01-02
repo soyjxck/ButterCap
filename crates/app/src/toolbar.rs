@@ -57,9 +57,14 @@ impl Bar {
     }
 }
 
+fn games(this: &Desktop) -> usize {
+    let rows = this.model.running_games.iter();
+    rows.filter(|row| row.is_game(&this.model)).count()
+}
+
 pub fn show(this: &Desktop, window: &Window, cx: &mut Context<Desktop>, w: f32, h: f32) -> Div {
     let theme = this.model.theme;
-    let count = this.model.running_games.len();
+    let count = games(this);
     let c = theme.colors();
     let b = Bar::new(w, count);
     let mut bar = at(0., 0., w, h)
@@ -120,17 +125,18 @@ pub fn show(this: &Desktop, window: &Window, cx: &mut Context<Desktop>, w: f32, 
         |this, _, _| this.model.open_running(),
     )
     .when(count > 0, |el| {
-        el.child(
-            div()
-                .rounded_full()
-                .size(px(19.))
-                .flex_none()
-                .flex()
-                .justify_center()
-                .items_center()
-                .bg(rgb(c.text))
-                .child(label(count.to_string(), 10., FontWeight::BOLD, c.bar)),
-        )
+        el.aria_description(format!("{}: {count}", tr("Running games")))
+            .child(
+                div()
+                    .rounded_full()
+                    .size(px(19.))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .bg(rgb(c.text))
+                    .child(label(count.to_string(), 10., FontWeight::BOLD, c.bar)),
+            )
     });
     let add = item(
         cx,
@@ -191,7 +197,7 @@ pub fn show(this: &Desktop, window: &Window, cx: &mut Context<Desktop>, w: f32, 
 }
 
 pub fn menu(
-    this: &Desktop,
+    this: &mut Desktop,
     cx: &mut Context<Desktop>,
     menu: Menu,
     w: f32,
@@ -200,15 +206,19 @@ pub fn menu(
 ) -> Div {
     let theme = this.model.theme;
     let c = theme.colors();
-    let b = Bar::new(w, this.model.running_games.len());
+    let b = Bar::new(w, games(this));
     let top = layout.y + layout.h * 0.28;
-    let (x, y, width) = match menu {
-        Menu::Themes => (b.theme, layout.bar + 2., 210.),
-        Menu::Profiles => (b.brand, layout.bar + 2., 424.),
-        Menu::Targets => (layout.x, top, 424.),
-        Menu::Renderer => (layout.x + layout.w - 180., top, 180.),
+    let (name, x, y, width) = match menu {
+        Menu::Themes => ("Theme", b.theme, layout.bar + 2., 210.),
+        Menu::Profiles => ("Game profiles", b.brand, layout.bar + 2., 424.),
+        Menu::Targets => ("Game profiles", layout.x, top, 424.),
+        Menu::Renderer => ("Demo renderer", layout.x + layout.w - 180., top, 180.),
     };
     let mut list = popup(theme)
+        .id("menu")
+        .role(Role::Menu)
+        .aria_label(tr(name).to_owned())
+        .track_focus(&this.overlay_focus)
         .absolute()
         .top(px(y))
         .left(px(x.min(w - width - 10.)))
@@ -224,7 +234,8 @@ pub fn menu(
                     if t.save(&this.model.folder).is_err() {
                         this.model.inform("Couldn’t save ButterCap.theme. This theme applies for this session only.");
                     }
-                }).aria_label(tr(t.name()).to_owned()).justify_start().h(px(41.)).gap(px(10.))
+                }).role(Role::MenuItemRadio).aria_toggled(selected.into())
+                .aria_label(tr(t.name()).to_owned()).justify_start().h(px(41.)).gap(px(10.))
                 .child(div().size(px(23.)).flex_none().bg(rgb(palette.canvas)).border_1().border_color(rgb(c.outline))
                     .rounded_full().flex().items_center().justify_center().child(div().rounded_full().size(px(11.)).bg(rgb(palette.sun))))
                 .child(label(tr(t.name()),14.,FontWeight::SEMIBOLD,c.text).flex_1().truncate())
@@ -246,19 +257,26 @@ pub fn menu(
                             this.menu = None;
                         },
                     )
+                    .role(Role::MenuItemRadio)
                     .h(px(36.)),
                 );
             }
         }
         Menu::Profiles | Menu::Targets => {
+            let targets = this.model.targets.iter();
+            let keys = targets.map(|t| format!("{:?} {}", t.id(), t.path.display()));
+            this.list.track(keys, cx);
             let mut rows = div()
                 .id("profile-scroll")
+                .track_scroll(this.list.scroll())
                 .max_h(px((h - y - 30.).min(416.)))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap(px(2.));
-            for (i, target) in this.model.targets.iter().enumerate() {
+            for (i, (target, [focus, _])) in
+                this.model.targets.iter().zip(this.list.rows()).enumerate()
+            {
                 let selected = target.id() == this.model.active.id()
                     && same_path(&target.path, &this.model.active.path);
                 let title = target.title();
@@ -276,7 +294,11 @@ pub fn menu(
                             this.menu = None;
                         },
                     )
+                    .role(Role::MenuItemRadio)
+                    .aria_toggled(selected.into())
+                    .track_focus(focus)
                     .aria_label(title.clone())
+                    .aria_description(detail.clone())
                     .h(px(54.))
                     .justify_start()
                     .gap(px(12.))

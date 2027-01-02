@@ -1,16 +1,17 @@
-use super::{body, column, heading, note, row, rule, warning};
+use super::{body, column, heading, note, row, rule, setup::OUTDATED, warning};
 use crate::{
     i18n::tr,
     state::Controller,
-    theme::{Kind, button, hint, label},
+    theme::{Kind, button, hint, label, readable},
     ui::Desktop,
 };
 use buttercap_controller::{AddonStatus, format_rate};
 use gpui::{Div, FontWeight, div, prelude::*, px};
 
-pub(super) fn show(model: &Controller, cx: &mut Context<Desktop>) -> Div {
+pub(super) fn show(this: &Desktop, cx: &mut Context<Desktop>) -> Div {
+    let model = &this.model;
     let content = frame_generation(model, cx);
-    let content = with_launcher(content, model, cx);
+    let content = with_launcher(content, this, cx);
     let content = with_addon(content, model, cx);
     body(
         "game-options",
@@ -57,6 +58,14 @@ fn frame_generation(model: &Controller, cx: &mut Context<Desktop>) -> Div {
         multiples = multiples.child(choice);
     }
     let base = buttercap_ipc::base_rate(requested, multiplier);
+    let rates = format!(
+        "{} FPS ÷ {}× → {} {}   ·   {}",
+        format_rate(requested),
+        multiplier,
+        format_rate(base),
+        tr("base FPS"),
+        model.generation_label()
+    );
     let mut content = column(8.)
         .child(
             row(12.)
@@ -71,18 +80,9 @@ fn frame_generation(model: &Controller, cx: &mut Context<Desktop>) -> Div {
                 ),
         )
         .child(multiples)
-        .child(label(
-            format!(
-                "{} FPS ÷ {}× → {} {}   ·   {}",
-                format_rate(requested),
-                multiplier,
-                format_rate(base),
-                tr("base FPS"),
-                model.generation_label()
-            ),
-            13.5,
-            FontWeight::SEMIBOLD,
-            c.text,
+        .child(readable(
+            label(&rates, 13.5, FontWeight::SEMIBOLD, c.text).id("generation-rates"),
+            rates,
         ));
     if let Some(status) = model.driver_status {
         let mut flags = Vec::new();
@@ -105,14 +105,21 @@ fn frame_generation(model: &Controller, cx: &mut Context<Desktop>) -> Div {
             ));
         }
     }
-    if automatic {
-        content = content.child(note(
-            "Automatically use 2× when the NVIDIA profile enables Smooth Motion for this renderer.",
-            c,
-        ));
-    }
-    content = content.child(note(
-        "Match the game's output multiplier. SDK reports take priority. Graph and CSV show base frames.", c));
+    let mode = model.mode();
+    let advice = if mode.uses_dxgi_injection() || mode.uses_dxgi_proxy() || mode.uses_vulkan() {
+        // These pace every generated frame. Only the AMD driver and other
+        // programs add frames that never pass through them.
+        "ButterCap already counts generated frames in this mode, so Auto uses 1×. Choose a multiplier only for AMD Fluid Motion Frames or Lossless Scaling."
+    } else {
+        if automatic {
+            content = content.child(note(
+                "Automatically use 2× when the NVIDIA profile enables Smooth Motion for this renderer.",
+                c,
+            ));
+        }
+        "Match the game's output multiplier. SDK reports take priority. Graph and CSV show base frames."
+    };
+    content = content.child(note(advice, c));
     if requested < multiplier * 10_000 {
         content = content.child(warning(
             "The minimum base rate is 10 FPS. This combination exceeds the requested output.",
@@ -122,7 +129,8 @@ fn frame_generation(model: &Controller, cx: &mut Context<Desktop>) -> Div {
     content
 }
 
-fn with_launcher(mut content: Div, model: &Controller, cx: &mut Context<Desktop>) -> Div {
+fn with_launcher(mut content: Div, this: &Desktop, cx: &mut Context<Desktop>) -> Div {
+    let model = &this.model;
     let theme = model.theme;
     let c = theme.colors();
     let path = model.launcher();
@@ -136,6 +144,7 @@ fn with_launcher(mut content: Div, model: &Controller, cx: &mut Context<Desktop>
             true,
             |this, _, _| this.model.choose_launcher(),
         )
+        .track_focus(&this.launcher_focus)
         .flex_1(),
     );
     if path.is_some() {
@@ -158,15 +167,18 @@ fn with_launcher(mut content: Div, model: &Controller, cx: &mut Context<Desktop>
             row(12.)
                 .justify_between()
                 .child(heading("Launcher", c))
-                .child(button(
-                    cx,
-                    theme,
-                    "game-shortcut",
-                    tr("Create game shortcut"),
-                    Kind::Secondary,
-                    true,
-                    |this, _, _| this.model.game_shortcut(),
-                )),
+                .child(
+                    button(
+                        cx,
+                        theme,
+                        "game-shortcut",
+                        tr("Create game shortcut"),
+                        Kind::Secondary,
+                        true,
+                        |this, _, _| this.model.game_shortcut(),
+                    )
+                    .track_focus(&this.shortcut_focus),
+                ),
         )
         .child(note(
             "Start this saved profile from a shortcut with its selected launch mode.",
@@ -176,10 +188,12 @@ fn with_launcher(mut content: Div, model: &Controller, cx: &mut Context<Desktop>
     if let Some(path) = path {
         let path = path.display().to_string();
         content = content.child(
-            label(path.clone(), 13., FontWeight::NORMAL, c.text)
-                .id("launcher-path")
-                .truncate()
-                .tooltip(hint(path, theme)),
+            readable(
+                label(&path, 13., FontWeight::NORMAL, c.text).id("launcher-path"),
+                &path,
+            )
+            .truncate()
+            .tooltip(hint(path, theme)),
         );
     }
     content.child(note(
@@ -187,18 +201,43 @@ fn with_launcher(mut content: Div, model: &Controller, cx: &mut Context<Desktop>
 }
 
 fn with_addon(content: Div, model: &Controller, cx: &mut Context<Desktop>) -> Div {
+    if let Some(error) = &model.addon_error {
+        let c = model.theme.colors();
+        return content.child(rule(c)).child(warning(error, c));
+    }
     let Some(addon) = &model.addon else {
         return content;
     };
     let theme = model.theme;
     let c = theme.colors();
     let status = addon.status();
-    let action = if status == AddonStatus::Installed {
-        "Remove add-on"
-    } else {
-        "Install add-on"
-    };
-    let enabled = !model.running() && matches!(status, AddonStatus::Ready | AddonStatus::Installed);
+    let closed = !model.running();
+    let outdated = status == AddonStatus::Outdated;
+    // Each button keeps its place, as in the DXGI proxy row of Game setup.
+    let remove = button(
+        cx,
+        theme,
+        "remove-addon",
+        tr("Remove add-on"),
+        Kind::Secondary,
+        closed && status.installed(),
+        |this, _, _| this.model.change_addon(),
+    );
+    let install = button(
+        cx,
+        theme,
+        "install-addon",
+        tr(if outdated { "Update" } else { "Install add-on" }),
+        Kind::Secondary,
+        closed && matches!(status, AddonStatus::Ready | AddonStatus::Outdated),
+        move |this, _, _| {
+            if outdated {
+                this.model.update_addon();
+            } else {
+                this.model.change_addon();
+            }
+        },
+    );
 
     let description = match status {
         AddonStatus::Ready => {
@@ -207,6 +246,7 @@ fn with_addon(content: Div, model: &Controller, cx: &mut Context<Desktop>) -> Di
         AddonStatus::Installed => {
             "Installed. Use the game's normal shortcut or DX / OpenGL mode. Close the game before removal."
         }
+        AddonStatus::Outdated => OUTDATED,
         AddonStatus::NeedsReShade => {
             "Optional. Requires ReShade with full add-on support and a local ReShade.ini."
         }
@@ -221,21 +261,14 @@ fn with_addon(content: Div, model: &Controller, cx: &mut Context<Desktop>) -> Di
         }
     };
 
+    let description = model.setup_note.as_deref().unwrap_or(description);
     content
         .child(rule(c))
         .child(
-            row(12.)
-                .justify_between()
-                .child(heading("ReShade", c))
-                .child(button(
-                    cx,
-                    theme,
-                    "change-addon",
-                    tr(action),
-                    Kind::Secondary,
-                    enabled,
-                    |this, _, _| this.model.change_addon(),
-                )),
+            row(8.)
+                .child(heading("ReShade", c).flex_1())
+                .child(remove)
+                .child(install),
         )
         .child(note(description, c))
 }

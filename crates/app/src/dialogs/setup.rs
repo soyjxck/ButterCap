@@ -5,7 +5,8 @@ use crate::{
     theme::{Glyph, Kind, PRESETS, button, glyph, hint, label},
     ui::Desktop,
 };
-use buttercap_controller::{LaunchMode, Profile, format_rate};
+use buttercap_controller::{DxgiProxyState, LaunchMode, Profile, format_rate};
+use buttercap_ipc::RuntimeStatus;
 use gpui::{Div, FontWeight, div, prelude::*, px};
 
 const INTEGRATION: &str = "The game or its plug-in must load the ButterCap DLL.";
@@ -14,11 +15,22 @@ const VULKAN: &str =
 const STARTUP: &str = "Changes apply at launch only. No live control or frame data.";
 const INTEGER_FPS: &str = "Godot requires a whole FPS value.";
 const HOOK_APIS: &str = "DirectDraw  ·  Direct3D 8–12  ·  OpenGL";
+const PROXY_HINT: &str = "If the game permits it, close it and try Play options → DXGI proxy.";
+pub(super) const OUTDATED: &str = "Installed by another ButterCap version. It still works. Close the game to update or remove it.";
+const STALE: &str = "ButterCap’s dxgi.dll is missing or was replaced. Install it again, or choose Remove proxy to clean up.";
+const REPLACES: &str = "Another dxgi.dll is in this folder, for example from a mod. It won’t load while the proxy is installed. Remove proxy brings it back.";
 
 fn running_status(model: &Controller) -> (&'static str, &'static str) {
     let mode = model.mode();
     if model.detached() {
         ("Detached", "Choose Attach to resume live control.")
+    } else if let Some(reason) = crate::ui::connection_hint(model) {
+        ("No frames", reason)
+    } else if model.active.session.is_some() && !(model.applied && model.receiving) {
+        (
+            "Waiting for renderer",
+            "Waiting for frames and confirmation of the selected limit.",
+        )
     } else if model.active.session.is_some() {
         (
             "Live",
@@ -75,8 +87,20 @@ fn modes(model: &Controller, cx: &mut Context<Desktop>) -> Div {
     let c = theme.colors();
     let mut content = column(9.);
     if model.running() {
+        if let Some(message) = model.proxy_warning() {
+            content = content.child(warning(message, c));
+        }
         let (title, description) = running_status(model);
-        return content.child(heading(title, c)).child(note(description, c));
+        content = content.child(heading(title, c)).child(note(description, c));
+        if model.mode().uses_dxgi_injection()
+            && matches!(
+                model.active_runtime(),
+                Some((_, RuntimeStatus::DxgiIncompatible))
+            )
+        {
+            content = content.child(note(PROXY_HINT, c));
+        }
+        return content;
     }
 
     let current = model.mode();
@@ -127,44 +151,7 @@ fn modes(model: &Controller, cx: &mut Context<Desktop>) -> Div {
     content = content.child(methods_row);
     match current {
         DxgiInjection => content = content.child(heading(HOOK_APIS, c)),
-        DxgiProxy => {
-            let installed = model
-                .dxgi_proxy_state()
-                .is_ok_and(|state| state == buttercap_controller::DxgiProxyState::Installed);
-            let (action, description) = if installed {
-                (
-                    "Remove proxy",
-                    "Restore the original dxgi.dll and remove the proxy settings.",
-                )
-            } else {
-                (
-                    "Install proxy",
-                    "Close the game first. Install dxgi.dll beside the EXE.",
-                )
-            };
-            let change = button(
-                cx,
-                theme,
-                "dxgi-proxy",
-                tr(action),
-                Kind::Secondary,
-                model.setup.is_some(),
-                move |this, _, _| {
-                    if installed {
-                        this.model.remove_dxgi_proxy();
-                    } else {
-                        this.model.install_dxgi_proxy();
-                    }
-                },
-            )
-            .tooltip(hint(tr(description), theme));
-            content = content.child(
-                row(8.)
-                    .justify_between()
-                    .child(heading("dxgi.dll  ·  DXGI Present / Present1", c))
-                    .child(change),
-            );
-        }
+        DxgiProxy => content = content.child(dxgi_proxy(model, cx)),
         Integrated => {
             let mut integration = row(8.)
                 .justify_between()
@@ -184,11 +171,22 @@ fn modes(model: &Controller, cx: &mut Context<Desktop>) -> Div {
                     tr(title),
                     Kind::Secondary,
                     true,
-                    move |this, _, _| {
-                        if crate::platform::show_graphics(&this.model.folder, bits).is_err() {
-                            let message = "Could not open the graphics folder. Extract the complete ButterCap ZIP.";
-                            this.model.setup_error = Some(message.into());
-                        }
+                    move |this, _, cx| {
+                        let folder = this.model.folder.clone();
+                        let opened =
+                            crate::platform::show_graphics(folder, bits, cx.background_executor());
+                        cx.spawn(async move |this, cx| {
+                            if opened.await.is_err() {
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.model.panel == crate::state::Panel::Setup {
+                                        let message = "Could not open the graphics folder. Extract the complete ButterCap ZIP.";
+                                        this.model.setup_error = Some(message.into());
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        })
+                        .detach();
                     },
                 );
                 integration =
@@ -216,6 +214,73 @@ fn modes(model: &Controller, cx: &mut Context<Desktop>) -> Div {
         }
     }
     content.child(note(&description(current), c))
+}
+
+/// Show what is beside the game. Each button keeps its place, so the second
+/// half of a double click can't undo the first.
+fn dxgi_proxy(model: &Controller, cx: &mut Context<Desktop>) -> Div {
+    use DxgiProxyState::*;
+    let theme = model.theme;
+    let c = theme.colors();
+    let state = model.dxgi_proxy_state();
+    let remove = button(
+        cx,
+        theme,
+        "remove-dxgi-proxy",
+        tr("Remove proxy"),
+        Kind::Secondary,
+        matches!(state, Some(Installed | Outdated | Stale { .. })),
+        |this, _, _| this.model.remove_dxgi_proxy(),
+    )
+    .tooltip(hint(
+        tr("Close the game first. Restores the original dxgi.dll if there was one."),
+        theme,
+    ));
+    let install = button(
+        cx,
+        theme,
+        "install-dxgi-proxy",
+        tr(if state == Some(Outdated) {
+            "Update"
+        } else {
+            "Install proxy"
+        }),
+        Kind::Secondary,
+        state.is_some_and(|state| state != Installed),
+        |this, _, _| this.model.install_dxgi_proxy(),
+    )
+    .tooltip(hint(
+        tr("Close the game first. Install dxgi.dll beside the EXE."),
+        theme,
+    ));
+    let mut content = column(6.).child(
+        row(8.)
+            .child(
+                heading("dxgi.dll  ·  DXGI Present / Present1", c)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(remove)
+            .child(install),
+    );
+    let line = match (&model.setup_note, state) {
+        (Some(result), _) => Some(note(result, c)),
+        (None, Some(Installed)) => Some(note("Installed. The game loads it at every start.", c)),
+        (None, Some(Outdated)) => Some(note(OUTDATED, c)),
+        (None, Some(Stale { .. })) => Some(warning(STALE, c)),
+        _ => None,
+    };
+    if let Some(line) = line {
+        content = content.child(line);
+    }
+    if state.is_some_and(DxgiProxyState::replaces) {
+        content = content.child(warning(REPLACES, c));
+    }
+    if let Err(error) = buttercap_controller::check_standard_user() {
+        content = content.child(warning(&error.to_string(), c));
+    }
+    content
 }
 
 fn game_info(model: &Controller) -> Div {

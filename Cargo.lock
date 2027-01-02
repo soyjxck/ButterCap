@@ -305,7 +305,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "buttercap-addon"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "buttercap-ipc",
  "buttercap-limiter",
@@ -315,8 +315,9 @@ dependencies = [
 
 [[package]]
 name = "buttercap-app"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
+ "accesskit_consumer",
  "anyhow",
  "buttercap-appearance",
  "buttercap-controller",
@@ -339,14 +340,14 @@ dependencies = [
 
 [[package]]
 name = "buttercap-appearance"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "buttercap-controller"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "buttercap-ipc",
  "serde",
@@ -357,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-directx"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "buttercap-limiter",
  "buttercap-present",
@@ -367,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-dxgi-proxy"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "buttercap-ipc",
  "buttercap-limiter",
@@ -379,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-graphics-test"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "ash",
  "buttercap-present",
@@ -388,21 +389,21 @@ dependencies = [
 
 [[package]]
 name = "buttercap-injector"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "buttercap-ipc"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "buttercap-limiter"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "buttercap-ipc",
  "buttercap-present",
@@ -412,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-native"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "buttercap-limiter",
  "winresource",
@@ -420,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-opengl"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "buttercap-limiter",
  "buttercap-present",
@@ -430,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "buttercap-orbit"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "buttercap-appearance",
  "buttercap-present",
@@ -441,14 +442,14 @@ dependencies = [
 
 [[package]]
 name = "buttercap-present"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "libloading",
 ]
 
 [[package]]
 name = "buttercap-vulkan"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "ash",
  "buttercap-ipc",
@@ -3839,7 +3840,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "buttercap-controller",

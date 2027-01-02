@@ -108,13 +108,15 @@ fn reading(samples: &[Interval], index: usize, numbered: bool) -> String {
 
 fn empty_hint(model: &Controller) -> String {
     let label;
-    let hint = if model.detected().is_some() {
+    let hint = if let Some(message) = crate::ui::connection_hint(model) {
+        message
+    } else if model.detected().is_some() {
         "Click Attach to connect"
     } else if model.detached() {
         "Choose Attach to resume live control."
     } else if model.steam_waiting() {
         "Steam is running the game. Live control needs a ButterCap connection."
-    } else if model.active.session.is_some() {
+    } else if model.active.session.is_some() || crate::ui::demo_starting(model) {
         "Waiting for the next frame…"
     } else if model.active.demo {
         "Start the demo to see live frame times."
@@ -282,7 +284,7 @@ fn toolbar(
             at(right - width, 0., width, 42.)
                 .flex()
                 .items_center()
-                .child(label(frozen, 13.5, FontWeight::SEMIBOLD, c.target)),
+                .child(label(frozen, 13.5, FontWeight::SEMIBOLD, c.trace)),
         );
         right -= width + 14.;
     }
@@ -300,11 +302,9 @@ fn toolbar(
         } else {
             caption.clone()
         };
-        let mut legend = at(x, 0., width, 42.)
-            .id("chart-legend")
-            .role(Role::Label)
-            .aria_label(caption.clone())
-            .when(short, |el| el.tooltip(hint(caption, theme)));
+        let legend = at(x, 0., width, 42.).id("chart-legend");
+        let mut legend =
+            readable(legend, caption.clone()).when(short, |el| el.tooltip(hint(caption, theme)));
         for i in 0..3 {
             legend = legend.child(rule(i as f32 * 10., 20., 6., 2.5, c.target));
         }
@@ -330,7 +330,7 @@ fn toolbar(
 }
 
 fn metrics(
-    f: &FrameSnapshot,
+    model: &Controller,
     focus: &FocusHandle,
     window: &Window,
     w: f32,
@@ -338,7 +338,11 @@ fn metrics(
     theme: Theme,
     c: Colors,
 ) -> (Stateful<Div>, Option<Div>) {
+    let f = &model.frames;
     let empty = f.samples.is_empty();
+    // The last rate stays visible while a game is paused. Don't show it as live.
+    let paused = !empty && !model.receiving && !model.frozen();
+    let ink = if paused { c.disabled } else { c.text };
     let rate = if empty {
         "—".to_owned()
     } else {
@@ -362,11 +366,14 @@ fn metrics(
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(label(rate.clone(), size, FontWeight::BOLD, c.text))
-                .child(label("FPS", size * 0.47, FontWeight::BOLD, c.text).mt(px(size * 0.32))),
+                .child(label(rate.clone(), size, FontWeight::BOLD, ink))
+                .child(label("FPS", size * 0.47, FontWeight::BOLD, ink).mt(px(size * 0.32))),
         )
         .child(rule(0., top, w, 1., c.outline));
     let mut summary = format!("{}  {rate} FPS", tr("Frame rate"));
+    if paused {
+        summary.push_str(&format!("  ·  {}", tr("Waiting")));
+    }
     let row_h = (h - top) / 3.;
     let body = if w < 180. { 13. } else { 14. };
     for (i, (key, ms)) in [
@@ -673,7 +680,7 @@ fn trace(
 
     if count == 0 {
         let message = empty_hint(model);
-        return chart.role(Role::Label).aria_label(message.clone()).child(
+        return chart.child(
             at(0., 0., plot.width, plot.height)
                 .flex()
                 .items_center()
@@ -688,7 +695,14 @@ fn trace(
                         .items_center()
                         .gap(px(9.))
                         .child(glyph(Glyph::Trace, c.target, 18.))
-                        .child(label(message, 13.5, FontWeight::NORMAL, c.text)),
+                        .child(
+                            readable(
+                                label(&message, 13.5, FontWeight::NORMAL, c.text)
+                                    .id("chart-message"),
+                                message,
+                            )
+                            .min_w_0(),
+                        ),
                 ),
         );
     }
@@ -788,7 +802,15 @@ pub fn show(this: &mut Desktop, window: &Window, cx: &mut Context<Desktop>, w: f
         .graph
         .metrics
         .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
-    let (stats, popup) = metrics(f, metrics_focus, window, divider - 32., h - 72., theme, c);
+    let (stats, popup) = metrics(
+        &this.model,
+        metrics_focus,
+        window,
+        divider - 32.,
+        h - 72.,
+        theme,
+        c,
+    );
     let step = scale(f.max_ms.max(budget));
     let (axes, plot) = axes(window, cx, divider, w, h, step, c);
     div()

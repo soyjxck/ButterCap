@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{HMODULE, HWND, RECT};
 use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindowVisible};
+use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 // The host expects two exported data pointers to NUL-terminated strings.
 // A reference to a fixed-size byte array is a single pointer on both targets.
@@ -158,18 +158,17 @@ unsafe fn observe_device(chain: *mut Swapchain, api: FrameSource, pacer: &mut Li
     unsafe { pacer.observe_device(api as u32, address as *mut c_void) };
 }
 
-unsafe fn visible_area(chain: *mut Swapchain) -> u64 {
+/// Only ranks several windows. A hidden or minimized game still presents
+/// frames, and a chain for composition has no window. Both need the cap.
+unsafe fn client_area(chain: *mut Swapchain) -> u64 {
     let mut size = RECT::default();
     // SAFETY: The host guarantees a live chain in present. Win32 checks the
     // associated HWND and writes only to this local rectangle.
-    let visible = unsafe {
+    let known = unsafe {
         let hwnd = ((*(*chain).vtable).get_hwnd)(chain);
-        !hwnd.is_null()
-            && IsWindowVisible(hwnd) != 0
-            && IsIconic(hwnd) == 0
-            && GetClientRect(hwnd, &mut size) != 0
+        !hwnd.is_null() && GetClientRect(hwnd, &mut size) != 0
     };
-    if visible && size.right > 0 && size.bottom > 0 {
+    if known && size.right > 0 && size.bottom > 0 {
         size.right as u64 * size.bottom as u64
     } else {
         0
@@ -198,7 +197,7 @@ unsafe extern "C" fn present(
         return;
     }
     // SAFETY: ReShade calls this with a borrowed, live swapchain.
-    let area = unsafe { visible_area(chain) };
+    let area = unsafe { client_area(chain) };
     // A second window on another thread must never queue another frame wait.
     let Ok(mut guard) = STATE.try_lock() else {
         return;

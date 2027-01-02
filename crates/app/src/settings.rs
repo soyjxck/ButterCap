@@ -153,18 +153,20 @@ fn row(model: &Controller, pref: Preference, cx: &mut Context<Desktop>) -> gpui:
     .text_color(rgb(c.text))
 }
 
-fn language_list(model: &Controller, cx: &mut Context<Desktop>) -> Div {
+fn language_list(this: &Desktop, cx: &mut Context<Desktop>) -> Div {
+    let model = &this.model;
     let theme = model.theme;
     let c = theme.colors();
     let mut list = div()
         .id("language-list")
+        .track_scroll(this.list.scroll())
         .w_full()
         .max_h(px(320.))
         .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(px(2.));
-    for &(code, _) in i18n::LANGUAGES.iter() {
+    for (&(code, _), [focus, _]) in i18n::LANGUAGES.iter().zip(this.list.rows()) {
         let selected = code == model.settings.language;
         let item = button(
             cx,
@@ -182,7 +184,9 @@ fn language_list(model: &Controller, cx: &mut Context<Desktop>) -> Div {
                 }
             },
         )
-        .aria_selected(selected)
+        .role(Role::MenuItemRadio)
+        .aria_toggled(selected.into())
+        .track_focus(focus)
         .w_full()
         .flex_none()
         .justify_between()
@@ -208,6 +212,10 @@ fn language_list(model: &Controller, cx: &mut Context<Desktop>) -> Div {
         )
         .child(
             popup(theme)
+                .id("language-menu")
+                .role(Role::Menu)
+                .aria_label(tr("Language"))
+                .track_focus(&this.overlay_focus)
                 .absolute()
                 .right(px(24.))
                 .top(px(54.))
@@ -216,8 +224,13 @@ fn language_list(model: &Controller, cx: &mut Context<Desktop>) -> Div {
         )
 }
 
-pub fn show(this: &Desktop, cx: &mut Context<Desktop>) -> Div {
+pub fn show(this: &mut Desktop, cx: &mut Context<Desktop>) -> Div {
     use Preference::*;
+    if this.language_open {
+        let codes = i18n::LANGUAGES.iter().map(|(code, _)| code.to_string());
+        this.list.track(codes, cx);
+    }
+    let this = &*this;
     let model = &this.model;
     let theme = model.theme;
     let c = theme.colors();
@@ -277,7 +290,8 @@ pub fn show(this: &Desktop, cx: &mut Context<Desktop>) -> Div {
             "View + Menu shows or hides ButterCap. On the dashboard use A to toggle, B to minimize, up/down for FPS and the shoulder buttons to switch games.",
         ),
     ] {
-        controls = controls.child(row(model, pref, cx)).child(
+        let switch = row(model, pref, cx).aria_description(tr(description).to_owned());
+        controls = controls.child(switch).child(
             label(tr(description), 13., FontWeight::NORMAL, c.secondary)
                 .flex_none()
                 .mx(px(5.))
@@ -285,23 +299,13 @@ pub fn show(this: &Desktop, cx: &mut Context<Desktop>) -> Div {
         );
     }
     if model.settings_read_only {
-        controls = controls.child(
-            label(
-                tr("Unrecognized settings saved on disk. Changes last for this session."),
-                13.,
-                FontWeight::SEMIBOLD,
-                c.warning,
-            )
-            .flex_none()
-            .mx(px(5.)),
-        );
+        let message = tr("Unrecognized settings saved on disk. Changes last for this session.");
+        let warning = label(message, 13., FontWeight::SEMIBOLD, c.warning).id("read-only");
+        controls = controls.child(readable(warning, message).flex_none().mx(px(5.)));
     }
     if let Some(message) = &model.settings_message {
-        controls = controls.child(
-            label(message.clone(), 13., FontWeight::SEMIBOLD, c.warning)
-                .flex_none()
-                .mx(px(5.)),
-        );
+        let warning = label(message, 13., FontWeight::SEMIBOLD, c.warning).id("message");
+        controls = controls.child(readable(warning, message).flex_none().mx(px(5.)));
     }
     div()
         .relative()
@@ -312,7 +316,7 @@ pub fn show(this: &Desktop, cx: &mut Context<Desktop>) -> Div {
         .child(chooser)
         .child(controls)
         .when(this.language_open, |panel| {
-            panel.child(language_list(model, cx))
+            panel.child(language_list(this, cx))
         })
 }
 

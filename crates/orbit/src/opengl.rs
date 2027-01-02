@@ -9,7 +9,7 @@ use windows::{
         Graphics::{Gdi::*, OpenGL::*},
         UI::WindowsAndMessaging::GetClientRect,
     },
-    core::{Error, Result},
+    core::{Error, Result, s},
 };
 use windows_numerics::Vector2;
 
@@ -50,6 +50,26 @@ impl Drop for Scene {
     }
 }
 
+/// A new context waits for the display by default, which would hold the demo
+/// at its refresh rate. A driver without the extension, or one set to force
+/// VSync, simply keeps its own behaviour.
+///
+/// # Safety
+/// The caller must have made a context current on this thread.
+unsafe fn disable_vsync() {
+    type SwapInterval = unsafe extern "system" fn(i32) -> i32;
+    // SAFETY: WGL_EXT_swap_control defines this signature. Some drivers report
+    // a missing function as a small number or -1 instead of null.
+    unsafe {
+        if let Some(entry) = wglGetProcAddress(s!("wglSwapIntervalEXT"))
+            && !(-1..=3).contains(&(entry as usize as isize))
+        {
+            let swap_interval: SwapInterval = std::mem::transmute(entry);
+            swap_interval(0);
+        }
+    }
+}
+
 impl Scene {
     pub fn new(window: HWND) -> Result<Self> {
         // SAFETY: Orbit owns this window with CS_OWNDC. Its pixel format is
@@ -86,6 +106,7 @@ impl Scene {
             SetPixelFormat(dc, index, &format)?;
             scene.gl = wglCreateContext(dc)?;
             wglMakeCurrent(dc, scene.gl)?;
+            disable_vsync();
             glEnable(GL_BLEND);
             glEnable(GL_LINE_SMOOTH);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

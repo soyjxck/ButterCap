@@ -35,8 +35,38 @@ jobs:
       - name: Test workspace and native SDK on x64
         run: cargo xtask test
 
-      - name: Test presentation callbacks, IPC and timing on x86
+      - name: Test managed DXGI startup with the Direct3D 11 WARP fixture
+        run: cargo xtask proxy-smoke
+
+      # A release builds these only after its tag is public.
+      - name: Build every shipped 32-bit file
+        run: >-
+          cargo build --locked --release --target i686-pc-windows-msvc
+          -p buttercap-injector -p buttercap-addon -p buttercap-vulkan
+          -p buttercap-directx -p buttercap-opengl -p buttercap-dxgi-proxy
+
+      - name: Test presentation callbacks, layouts, IPC and timing on x86
         run: >-
           cargo test --locked --release --target i686-pc-windows-msvc
           -p buttercap-dxgi-proxy -p buttercap-ipc -p buttercap-limiter
+          -p buttercap-present -p buttercap-vulkan
           -- --include-ignored --test-threads=1
+
+  # The newest compiler accepts code that Visual Studio 2022 rejects at /W4 /WX.
+  header:
+    name: latency header on Visual Studio 2022
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Compile and run the latency header test
+        run: cargo xtask latency-header

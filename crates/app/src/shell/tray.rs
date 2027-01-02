@@ -32,6 +32,9 @@ fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
 }
 
 pub(super) fn add(hwnd: HWND) -> bool {
+    // Windows also announces a new taskbar when the display scaling changes.
+    // The old icon is still there then, and adding it twice fails.
+    remove(hwnd);
     let mut data = icon(hwnd);
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = TRAY_MESSAGE;
@@ -62,12 +65,12 @@ pub(super) fn remove(hwnd: HWND) {
     }
 }
 
-pub(super) fn event(window: &Window, message: u32) -> Option<Command> {
+pub(super) fn event(window: &Window, wp: WPARAM, message: u32) -> Option<Command> {
     const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
     let open = window.popup.borrow().strong_count() > 0;
     match message {
         NIN_SELECT | NIN_KEYSELECT => Some(Command::Show),
-        WM_CONTEXTMENU if !open => menu(window),
+        WM_CONTEXTMENU if !open => menu(window, anchor(wp)),
         _ => None,
     }
 }
@@ -83,13 +86,17 @@ const ROWS: [(Option<Command>, &str); 8] = [
     (Some(Command::Quit), "Quit ButterCap"),
 ];
 
-fn menu(window: &Window) -> Option<Command> {
-    let hwnd = window.hwnd;
-    let mut at = POINT::default();
-    // SAFETY: GetCursorPos initializes a POINT owned by this stack frame.
-    if unsafe { GetCursorPos(&mut at) } == 0 {
-        return None;
+// The shell sends the pointer position, or the icon's corner when the menu was
+// opened from the keyboard. Displays left of or above the primary are negative.
+fn anchor(wp: WPARAM) -> POINT {
+    POINT {
+        x: i32::from(wp as u16 as i16),
+        y: i32::from((wp >> 16) as u16 as i16),
     }
+}
+
+fn menu(window: &Window, at: POINT) -> Option<Command> {
+    let hwnd = window.hwnd;
     let options = window.options.get();
     let popup = Style::new(at, options.theme)
         .and_then(|style| Popup::new(options.topmost, Some(style)))
@@ -420,6 +427,47 @@ impl Style {
             }
             RestoreDC(dc, saved);
         }
+    }
+}
+
+#[test]
+fn menu_opens_at_the_position_from_the_shell_on_every_display() {
+    for (x, y) in [(1900, 1060), (-1280, -20), (0, 0)] {
+        let wp = usize::from(x as i16 as u16) | usize::from(y as i16 as u16) << 16;
+        let at = anchor(wp);
+        assert_eq!((at.x, at.y), (x, y));
+    }
+}
+
+#[test]
+#[ignore = "Adds the real tray icon for a moment"]
+fn adding_the_icon_again_keeps_it_working() {
+    // SAFETY: A message-only window on this thread owns the icon. Both are
+    // removed before the test ends.
+    unsafe {
+        if FindWindowW(windows_sys::w!("Shell_TrayWnd"), null()).is_null() {
+            return; // No taskbar on this machine, such as a build server.
+        }
+        let hwnd = CreateWindowExW(
+            0,
+            windows_sys::w!("STATIC"),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        // Explorer announces the taskbar again without having lost the icon.
+        let added = [add(hwnd), add(hwnd), add(hwnd)];
+        remove(hwnd);
+        DestroyWindow(hwnd);
+        assert_eq!(added, [true; 3]);
     }
 }
 

@@ -7,7 +7,7 @@ Use the extension only for permitted offline projects without anti-cheat. It doe
 ## Add it to a project
 
 1. Close the project and check that `addons/buttercap` is available. Keep a backup of an existing installation.
-2. Extract the **Godot ZIP** in the folder containing `project.godot`. Alternatively, copy the complete `graphics` folder from the Windows ZIP into `addons` and name the copy `buttercap`.
+2. Extract the **Godot ZIP** in the folder containing `project.godot`. Don’t copy the `graphics` folder from the Windows ZIP. It also contains the runtime hook and DXGI proxy, which do not belong in a game project.
 3. Open the project in a Windows Godot 4.5 editor and let the editor import the two extension descriptors. Native extensions register automatically. They require no EditorPlugin switch and no autoload.
 4. Choose Direct3D 12 or desktop OpenGL in the project's normal renderer settings. Use the game as a separate process. Start ButterCap and run the project. Select the connected process and look for **Godot · Direct3D 12** or **Godot · OpenGL** and **Live**.
 5. Choose 30 FPS, enter 20.5, then switch the limit off. Check the interval plot and the game's own performance counter. Existing VSync or game limits can still apply.

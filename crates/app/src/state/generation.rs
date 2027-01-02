@@ -29,17 +29,14 @@ impl Preferences {
     }
 
     fn mode(&mut self, session: &Session) -> GenerationMode {
+        if session.source.counts_generated_frames() {
+            return GenerationMode::Auto;
+        }
         let Some(api) = session.renderer_api() else {
             return GenerationMode::Auto;
         };
         match self.cache.get(&session.id) {
-            Some(Some(pref))
-                if pref.allows(session.source)
-                    || (matches!(
-                        session.source,
-                        FrameSource::DxgiInjection | FrameSource::DxgiProxy
-                    ) && pref.allows_api(api)) =>
-            {
+            Some(Some(pref)) if pref.allows(session.source) => {
                 return GenerationMode::SmoothMotion(api);
             }
             None if self.pending.is_none() => {
@@ -88,7 +85,13 @@ impl Controller {
         let Some(session) = &self.active.session else {
             return tr("Waiting for renderer").into();
         };
-        if self.driver_status.is_some_and(|s| s.multiplier > 0) {
+        if session.source.counts_generated_frames() {
+            return format!("{} · 1×", tr("Auto"));
+        }
+        if self
+            .driver_status
+            .is_some_and(|s| s.multiplier > 0 && self.automatic_multiplier == Some(s.multiplier))
+        {
             return format!("{} · NVAPI", tr("Auto"));
         }
         if self.automatic_multiplier == Some(2) {

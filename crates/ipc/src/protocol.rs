@@ -1,4 +1,4 @@
-use crate::{DriverStatus, FrameSource, Interval, queue::Receiver};
+use crate::{DriverStatus, FrameSource, Interval, RuntimeStatus, queue::Receiver};
 use std::io::{self, ErrorKind};
 
 pub(crate) const CAPACITY: usize = 512;
@@ -12,6 +12,7 @@ const ADDON: u32 = u32::from_le_bytes(*b"FPA2");
 const GRAPHICS: u32 = u32::from_le_bytes(*b"FPG2");
 const DX11: u32 = u32::from_le_bytes(*b"FP11");
 const DX12: u32 = u32::from_le_bytes(*b"FP12");
+const RUNTIME: u32 = u32::from_le_bytes(*b"FPR2");
 
 impl DriverStatus {
     // A single atomic publication prevents mixed API and multiplier updates.
@@ -61,6 +62,33 @@ fn read(bytes: &[u8], at: usize) -> u32 {
 
 fn write(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Startup uses a separate, fixed-size message with no reply or payload.
+/// The last three words are reserved and must remain zero.
+pub(crate) fn runtime_header(code: u32) -> [u8; HEADER] {
+    let mut header = [0; HEADER];
+    write(&mut header, 0, RUNTIME);
+    write(&mut header, 4, code);
+    header
+}
+
+pub(crate) fn runtime_status(header: &[u8; HEADER]) -> Option<RuntimeStatus> {
+    if read(header, 0) != RUNTIME || header[8..].iter().any(|&byte| byte != 0) {
+        return None;
+    }
+    match read(header, 4) {
+        1 => Some(RuntimeStatus::Starting),
+        2 => Some(RuntimeStatus::WaitingForFrames),
+        3 => Some(RuntimeStatus::NoRenderer),
+        4 => Some(RuntimeStatus::AddonDeclined),
+        5 => Some(RuntimeStatus::NonBlocking),
+        6 => Some(RuntimeStatus::LimiterUnavailable),
+        7 => Some(RuntimeStatus::DxgiUnavailable),
+        8 => Some(RuntimeStatus::DxgiSurfaceUnavailable),
+        9 => Some(RuntimeStatus::DxgiIncompatible),
+        _ => None,
+    }
 }
 
 pub(crate) fn command(request: u32) -> [u8; COMMAND] {
@@ -241,6 +269,38 @@ mod tests {
     use crate::queue;
 
     #[test]
+    fn runtime_status_is_disjoint_from_frame_reports() {
+        for status in [
+            RuntimeStatus::Starting,
+            RuntimeStatus::WaitingForFrames,
+            RuntimeStatus::NoRenderer,
+            RuntimeStatus::AddonDeclined,
+            RuntimeStatus::NonBlocking,
+            RuntimeStatus::LimiterUnavailable,
+            RuntimeStatus::DxgiUnavailable,
+            RuntimeStatus::DxgiSurfaceUnavailable,
+            RuntimeStatus::DxgiIncompatible,
+        ] {
+            let header = runtime_header(status as u32);
+            assert_eq!(runtime_status(&header), Some(status));
+            assert!(Report::decode(&header, 0).is_err());
+        }
+        for code in [0, 10, 257, u32::MAX] {
+            assert_eq!(runtime_status(&runtime_header(code)), None);
+        }
+        for i in 8..HEADER {
+            let mut header = runtime_header(1);
+            header[i] = 1;
+            assert_eq!(runtime_status(&header), None);
+            assert!(Report::decode(&header, 0).is_err());
+        }
+        let mut sdk = [0; HEADER];
+        write(&mut sdk, 0, SDK);
+        assert_eq!(runtime_status(&sdk), None);
+        assert!(Report::decode(&sdk, 0).is_ok());
+    }
+
+    #[test]
     fn driver_packets_preserve_identity_rates_and_flags() {
         let (_, mut rx) = queue::channel();
         let mut packet = [0; BUFFER];
@@ -383,6 +443,8 @@ mod tests {
             FrameSource::DxgiProxy,
             FrameSource::DxgiInjection,
             FrameSource::D3d8Injection,
+            FrameSource::D3d9Injection,
+            FrameSource::OpenGlInjection,
             FrameSource::DirectDrawInjection,
         ] {
             let ceiling = if source == FrameSource::Sdk {

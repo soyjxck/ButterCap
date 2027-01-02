@@ -1,5 +1,8 @@
 //! Steam reports titles, while Windows supplies the open application list.
-use crate::{state::Target, steam};
+use crate::{
+    state::{Controller, Target},
+    steam,
+};
 use buttercap_controller::{Book, same_path};
 use std::{
     collections::HashMap,
@@ -60,7 +63,22 @@ pub struct SteamStatus {
 pub enum Row {
     Target(usize),
     Steam(steam::Game),
+    /// Looks like a game or already has a profile.
     Process(Process),
+    /// Any other open window, such as a browser. Attach asks first.
+    Other(Process),
+}
+
+impl Row {
+    pub fn is_game(&self, model: &Controller) -> bool {
+        match self {
+            // A connection shows that the app accepted ButterCap before.
+            Self::Other(app) => {
+                model.attaching(app.pid) || model.runtime_status(app.pid, &app.path).is_some()
+            }
+            _ => true,
+        }
+    }
 }
 
 impl SteamStatus {
@@ -173,6 +191,21 @@ impl SteamStatus {
         let _ = self.refresh.try_send(());
     }
 
+    /// Tests have no discovery worker. Supply the snapshot it would send.
+    #[cfg(test)]
+    pub fn found(&mut self, foreground: u32, processes: Vec<Process>, steam: Vec<steam::Game>) {
+        let (sender, updates) = mpsc::sync_channel(1);
+        let _ = sender.send(Snapshot {
+            foreground,
+            steam,
+            processes,
+        });
+        // A live worker keeps its end open between two snapshots.
+        std::mem::forget(sender);
+        self.updates = updates;
+        self.update();
+    }
+
     pub fn title_for(&self, path: &Path) -> Option<&steam::Game> {
         self.games.iter().find(|game| game.contains(path))
     }
@@ -181,8 +214,11 @@ impl SteamStatus {
         let mut rows = Vec::new();
         let mut remaining: Vec<_> = self.games.iter().collect();
         let mut seen_pids = std::collections::HashSet::new();
+        let listed = |path: &Path| self.processes.iter().any(|app| same_path(&app.path, path));
         for (index, target) in targets.iter().enumerate() {
-            if target.session.is_some() || launched(&target.path) {
+            // A launched game without a connection has a row only until its
+            // own window appears in the list.
+            if target.session.is_some() || (launched(&target.path) && !listed(&target.path)) {
                 rows.push(Row::Target(index));
                 if let Some(session) = &target.session {
                     seen_pids.insert(session.pid);
@@ -201,7 +237,16 @@ impl SteamStatus {
             }
             seen_pids.insert(process.pid);
             remaining.retain(|game| !game.contains(&process.path));
-            rows.push(Row::Process(process.clone()));
+            // Saved profiles and the selected game are among the targets.
+            let game = process.game_layout
+                || process.redirected
+                || self.title_for(&process.path).is_some()
+                || targets.iter().any(|t| same_path(&t.path, &process.path));
+            rows.push(if game {
+                Row::Process(process.clone())
+            } else {
+                Row::Other(process.clone())
+            });
         }
         for game in remaining {
             // A folder match can identify a Steam title. It never chooses a PID.
@@ -518,6 +563,59 @@ mod tests {
             assert!(game_layout(&store.join("Racer.exe")));
             assert!(!game_layout(&store.join("RacerLauncher.exe")));
         }
+    }
+    #[test]
+    fn other_windows_are_kept_apart_and_a_launched_game_has_one_row() {
+        let app = |pid, path: &str| Process {
+            pid,
+            path: path.into(),
+            window: "Window".into(),
+            package: None,
+            readable: true,
+            redirected: false,
+            game_layout: false,
+        };
+        let mut status = SteamStatus::new();
+        status.games = vec![steam::Game {
+            id: 7,
+            name: "Racer".into(),
+            folder: Some(r"F:\Steam\Racer".into()),
+        }];
+        status.processes = vec![
+            app(1, r"F:\Browser.exe"),
+            app(2, r"F:\Steam\Racer\Racer.exe"),
+            app(3, r"F:\Saved.exe"),
+            Process {
+                game_layout: true,
+                ..app(4, r"F:\Unity.exe")
+            },
+            Process {
+                redirected: true,
+                ..app(5, r"F:\Renderer.exe")
+            },
+            app(6, r"F:\Launched.exe"),
+            app(7, r"F:\Mail.exe"),
+        ];
+        let targets =
+            [r"f:\saved.exe", r"F:\Launched.exe", r"F:\Starting.exe"].map(|path| Target {
+                path: path.into(),
+                session: None,
+                demo: false,
+            });
+        let launched = |path: &Path| [&targets[1].path, &targets[2].path].contains(&&path.into());
+        let rows = status.rows(&targets, launched);
+        let (mut waiting, mut games, mut others) = (vec![], vec![], vec![]);
+        for row in &rows {
+            match row {
+                Row::Target(index) => waiting.push(*index),
+                Row::Process(app) => games.push(app.pid),
+                Row::Other(app) => others.push(app.pid),
+                Row::Steam(_) => panic!("the running title is listed again"),
+            }
+        }
+        assert_eq!(waiting, [2], "only a game without a window needs this row");
+        assert_eq!(games, [2, 3, 4, 5, 6]);
+        assert_eq!(others, [1, 7]);
     }
     #[test]
     fn launcher_requires_one_exact_match_and_points_at_the_renderer() {

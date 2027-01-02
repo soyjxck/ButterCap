@@ -18,9 +18,25 @@ mod host;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use client::Client;
+pub use client::{Client, RuntimeReporter};
 #[cfg(windows)]
-pub use host::Host;
+pub use host::{Host, RuntimeConnection};
+
+/// Progress before a renderer starts reporting frames. These values are part
+/// of the wire format and carry no information about the requested rate.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeStatus {
+    Starting = 1,
+    WaitingForFrames = 2,
+    NoRenderer = 3,
+    AddonDeclined = 4,
+    NonBlocking = 5,
+    LimiterUnavailable = 6,
+    DxgiUnavailable = 7,
+    DxgiSurfaceUnavailable = 8,
+    DxgiIncompatible = 9,
+}
 
 /// Renderer identity and the latest read-only driver observation. A known
 /// renderer can still have no multiplier (zero) or an explicit 1x report.
@@ -98,6 +114,17 @@ impl FrameSource {
             13 => Some(Self::OpenGlDll),
             _ => None,
         }
+    }
+
+    /// These hooks sit below DLSS, FSR 3, XeSS and Smooth Motion, so each
+    /// generated frame passes through them and takes its own wait. Only AMD
+    /// Fluid Motion Frames and external tools add frames after them. The SDK,
+    /// Godot and the cooperative DLLs are called once per real frame instead.
+    pub fn counts_generated_frames(self) -> bool {
+        matches!(
+            self,
+            Self::DxgiProxy | Self::DxgiInjection | Self::VulkanLayer
+        )
     }
 }
 

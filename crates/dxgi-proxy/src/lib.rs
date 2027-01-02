@@ -11,7 +11,7 @@
 #![cfg(windows)]
 #![allow(non_snake_case)]
 
-use buttercap_ipc::FrameSource;
+use buttercap_ipc::{FrameSource, RuntimeReporter, RuntimeStatus};
 use minhook::MinHook;
 use pacing::{Frame, on_present};
 use std::{
@@ -62,6 +62,7 @@ const VTABLE_D3D9_CREATE_DEVICE: usize = 16;
 const VTABLE_D3D9_PRESENT: usize = 17;
 const VTABLE_D3D9_GET_SWAP_CHAIN: usize = 14;
 const VTABLE_D3D9_SWAP_CHAIN_PRESENT: usize = 3;
+const VTABLE_D3D9_SWAP_CHAIN_PARAMETERS: usize = 9;
 const VTABLE_D3D9EX_CREATE_DEVICE: usize = 20;
 const VTABLE_D3D9EX_PRESENT: usize = 121;
 const WGL_LAYER_SWAP_MAIN_PLANE: u32 = 0x0000_0001;
@@ -117,6 +118,21 @@ static SYSTEM_DXGI: OnceLock<usize> = OnceLock::new();
 static SYSTEM_D3D8: OnceLock<usize> = OnceLock::new();
 static SYSTEM_D3D9: OnceLock<usize> = OnceLock::new();
 static DXGI_SOURCE: OnceLock<FrameSource> = OnceLock::new();
+static STARTUP: OnceLock<RuntimeReporter> = OnceLock::new();
+
+// Only the startup worker opens the progress channel. A missing channel
+// must never prevent the renderer from starting its normal frame stream.
+fn progress(status: RuntimeStatus) {
+    if let Some(reporter) = STARTUP.get() {
+        reporter.set(status);
+    }
+}
+
+fn finish_startup() {
+    if let Some(reporter) = STARTUP.get() {
+        reporter.finish();
+    }
+}
 
 #[cfg(feature = "runtime-diagnostics")]
 fn diagnostic(args: std::fmt::Arguments<'_>) {
@@ -141,7 +157,10 @@ macro_rules! hook_trace {
 }
 
 mod directdraw;
+mod display;
 mod pacing;
+mod surface;
+use surface::Target;
 // Keep the SDK ABI and primary-swapchain rules identical to the optional
 // ReShade add-on. Only the add-on DLL exports AddonInit and AddonUninit.
 #[path = "../../addon/src/primary.rs"]
@@ -358,8 +377,14 @@ unsafe fn export(name: &CStr) -> Option<*mut c_void> {
     unsafe { GetProcAddress(module, name.as_ptr().cast()) }.map(|function| function as *mut c_void)
 }
 
+// A caller reads S_OK as an object it can use. Report a missing export instead.
+const E_FAIL: usize = 0x8000_4005;
+
 macro_rules! forward {
     ($name:ident ($($arg:ident : $ty:ty),* $(,)?) => $export:literal) => {
+        forward!($name($($arg : $ty),*) => $export, missing 0);
+    };
+    ($name:ident ($($arg:ident : $ty:ty),* $(,)?) => $export:literal, missing $missing:expr) => {
         #[unsafe(no_mangle)]
         #[allow(clippy::missing_safety_doc)]
         pub unsafe extern "system" fn $name($($arg: $ty),*) -> usize {
@@ -367,7 +392,7 @@ macro_rules! forward {
                 CStr::from_bytes_with_nul_unchecked(concat!($export, "\0").as_bytes())
             };
             let Some(address) = (unsafe { export(name) }) else {
-                return 0;
+                return $missing;
             };
             // SAFETY: This wrapper has the exact argument count and Windows
             // ABI of the corresponding dxgi.dll export.
@@ -385,20 +410,20 @@ forward!(CompatString(key: *const u8, size: *mut u32, value: *mut u8, flags: u32
 forward!(CompatValue(key: *const u8, value: *mut u64) => "CompatValue");
 forward!(DXGIDumpJournal(journal: *mut c_void) => "DXGIDumpJournal");
 forward!(PIXBeginCapture(flags: u32, parameters: *mut c_void) => "PIXBeginCapture");
-forward!(PIXEndCapture() => "PIXEndCapture");
+forward!(PIXEndCapture(discard: i32) => "PIXEndCapture");
 forward!(PIXGetCaptureState() => "PIXGetCaptureState");
 forward!(SetAppCompatStringPointer(size: usize, value: *const u8) => "SetAppCompatStringPointer");
 forward!(UpdateHMDEmulationStatus(enabled: u32) => "UpdateHMDEmulationStatus");
-forward!(CreateDXGIFactory(riid: *const c_void, factory: *mut *mut c_void) => "CreateDXGIFactory");
-forward!(CreateDXGIFactory1(riid: *const c_void, factory: *mut *mut c_void) => "CreateDXGIFactory1");
-forward!(CreateDXGIFactory2(flags: u32, riid: *const c_void, factory: *mut *mut c_void) => "CreateDXGIFactory2");
-forward!(DXGID3D10CreateDevice(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) => "DXGID3D10CreateDevice");
-forward!(DXGID3D10CreateLayeredDevice(a: usize, b: usize, c: usize, d: usize, e: usize) => "DXGID3D10CreateLayeredDevice");
+forward!(CreateDXGIFactory(riid: *const c_void, factory: *mut *mut c_void) => "CreateDXGIFactory", missing E_FAIL);
+forward!(CreateDXGIFactory1(riid: *const c_void, factory: *mut *mut c_void) => "CreateDXGIFactory1", missing E_FAIL);
+forward!(CreateDXGIFactory2(flags: u32, riid: *const c_void, factory: *mut *mut c_void) => "CreateDXGIFactory2", missing E_FAIL);
+forward!(DXGID3D10CreateDevice(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) => "DXGID3D10CreateDevice", missing E_FAIL);
+forward!(DXGID3D10CreateLayeredDevice(a: usize, b: usize, c: usize, d: usize, e: usize) => "DXGID3D10CreateLayeredDevice", missing E_FAIL);
 forward!(DXGID3D10GetLayeredDeviceSize(a: usize, b: usize) => "DXGID3D10GetLayeredDeviceSize");
 forward!(DXGID3D10RegisterLayers(a: usize, b: usize) => "DXGID3D10RegisterLayers");
 forward!(DXGIDeclareAdapterRemovalSupport() => "DXGIDeclareAdapterRemovalSupport");
 forward!(DXGIDisableVBlankVirtualization() => "DXGIDisableVBlankVirtualization");
-forward!(DXGIGetDebugInterface1(flags: u32, riid: *const c_void, output: *mut *mut c_void) => "DXGIGetDebugInterface1");
+forward!(DXGIGetDebugInterface1(flags: u32, riid: *const c_void, output: *mut *mut c_void) => "DXGIGetDebugInterface1", missing E_FAIL);
 forward!(DXGIReportAdapterConfiguration(configuration: *mut c_void) => "DXGIReportAdapterConfiguration");
 
 unsafe extern "system" fn present_detour(this: *mut c_void, sync: u32, flags: u32) -> i32 {
@@ -411,7 +436,7 @@ unsafe extern "system" fn present_detour(this: *mut c_void, sync: u32, flags: u3
     let original: PresentFn = unsafe { std::mem::transmute(original) };
     // SAFETY: Present lends a live swap chain for this call.
     let chain = unsafe { IDXGISwapChain::from_raw_borrowed(&this) };
-    pacing::on_present_with_chain(Frame::Dxgi(flags), chain, || unsafe {
+    on_present(Frame::Dxgi(flags), Target::Dxgi(chain), || unsafe {
         original(this, sync, flags)
     })
 }
@@ -431,7 +456,7 @@ unsafe extern "system" fn present1_detour(
     let original: Present1Fn = unsafe { std::mem::transmute(original) };
     // SAFETY: IDXGISwapChain1 inherits IDXGISwapChain.
     let chain = unsafe { IDXGISwapChain::from_raw_borrowed(&this) };
-    pacing::on_present_with_chain(Frame::Dxgi(flags), chain, || unsafe {
+    on_present(Frame::Dxgi(flags), Target::Dxgi(chain), || unsafe {
         original(this, sync, flags, parameters)
     })
 }
@@ -449,7 +474,8 @@ unsafe extern "system" fn present9_detour(
         return -1;
     }
     let original: Present9Fn = unsafe { std::mem::transmute(original) };
-    on_present(Frame::D3d9(0), || unsafe {
+    let target = Target::Device9(this, source, window);
+    on_present(Frame::D3d9(0), target, || unsafe {
         original(this, source, destination, window, dirty)
     })
 }
@@ -468,7 +494,8 @@ unsafe extern "system" fn present9_chain_detour(
         return -1;
     }
     let original: Present9FlagsFn = unsafe { std::mem::transmute(original) };
-    on_present(Frame::D3d9(flags), || unsafe {
+    let target = Target::Chain9(this, source, window);
+    on_present(Frame::D3d9(flags), target, || unsafe {
         original(this, source, destination, window, dirty, flags)
     })
 }
@@ -486,7 +513,8 @@ unsafe extern "system" fn present9_ex_base_detour(
         return -1;
     }
     let original: Present9Fn = unsafe { std::mem::transmute(original) };
-    on_present(Frame::D3d9(0), || unsafe {
+    let target = Target::Device9(this, source, window);
+    on_present(Frame::D3d9(0), target, || unsafe {
         original(this, source, destination, window, dirty)
     })
 }
@@ -505,7 +533,8 @@ unsafe extern "system" fn present9_ex_chain_detour(
         return -1;
     }
     let original: Present9FlagsFn = unsafe { std::mem::transmute(original) };
-    on_present(Frame::D3d9(flags), || unsafe {
+    let target = Target::Chain9(this, source, window);
+    on_present(Frame::D3d9(flags), target, || unsafe {
         original(this, source, destination, window, dirty, flags)
     })
 }
@@ -524,7 +553,8 @@ unsafe extern "system" fn present9_ex_detour(
         return -1;
     }
     let original: Present9FlagsFn = unsafe { std::mem::transmute(original) };
-    on_present(Frame::D3d9(flags), || unsafe {
+    let target = Target::Device9(this, source, window);
+    on_present(Frame::D3d9(flags), target, || unsafe {
         original(this, source, destination, window, dirty, flags)
     })
 }
@@ -551,7 +581,9 @@ unsafe extern "system" fn swap_buffers_detour(dc: *mut c_void) -> i32 {
     if !is_current_gl_dc(dc) {
         return unsafe { original(dc) };
     }
-    on_present(Frame::OpenGl, || unsafe { original(dc) })
+    on_present(Frame::OpenGl, Target::OpenGl(dc), || unsafe {
+        original(dc)
+    })
 }
 
 unsafe extern "system" fn swap_layer_buffers_detour(dc: *mut c_void, planes: u32) -> i32 {
@@ -564,7 +596,9 @@ unsafe extern "system" fn swap_layer_buffers_detour(dc: *mut c_void, planes: u32
     if planes & WGL_LAYER_SWAP_MAIN_PLANE == 0 || !is_current_gl_dc(dc) {
         return unsafe { original(dc, planes) };
     }
-    on_present(Frame::OpenGl, || unsafe { original(dc, planes) })
+    on_present(Frame::OpenGl, Target::OpenGl(dc), || unsafe {
+        original(dc, planes)
+    })
 }
 
 unsafe extern "system" fn present8_detour(
@@ -579,7 +613,7 @@ unsafe extern "system" fn present8_detour(
         return -1;
     }
     let original: Present8Fn = unsafe { std::mem::transmute(original) };
-    on_present(Frame::D3d8Present, || unsafe {
+    on_present(Frame::D3d8Present, Target::Only, || unsafe {
         original(this, source, destination, window, dirty)
     })
 }
@@ -590,7 +624,9 @@ unsafe extern "system" fn end_scene8_detour(this: *mut c_void) -> i32 {
         return -1;
     }
     let original: EndScene8Fn = unsafe { std::mem::transmute(original) };
-    on_present(Frame::D3d8EndScene, || unsafe { original(this) })
+    on_present(Frame::D3d8EndScene, Target::Only, || unsafe {
+        original(this)
+    })
 }
 
 unsafe fn module_offset(address: *const c_void, module: HMODULE) -> Option<u32> {
@@ -605,7 +641,8 @@ unsafe fn module_offset(address: *const c_void, module: HMODULE) -> Option<u32> 
     (found && owner == module).then(|| (address as usize - module as usize) as u32)
 }
 
-unsafe fn probe() -> Option<(u32, u32)> {
+unsafe fn probe(failure: &mut RuntimeStatus) -> Option<(u32, u32)> {
+    *failure = RuntimeStatus::DxgiSurfaceUnavailable;
     let module = unsafe { system_dxgi() }?;
     let d3d11 = unsafe { system_library("d3d11.dll") }?;
     let create =
@@ -650,23 +687,42 @@ unsafe fn probe() -> Option<(u32, u32)> {
     let mut result = None;
     for driver in [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] {
         let (mut chain, mut device, mut context) = (null_mut(), null_mut(), null_mut());
-        let hr = unsafe {
-            create(
-                null_mut(),
-                driver,
-                null_mut(),
-                0,
-                null(),
-                0,
-                D3D11_SDK_VERSION,
-                &descriptor,
-                &mut chain,
-                &mut device,
-                null_mut(),
-                &mut context,
-            )
-        };
-        if hr >= 0 && !chain.is_null() {
+        // Prefer a double-buffered flip surface for modern Windows games.
+        // Older DXGI implementations may only support a blit-model surface.
+        if let Some(surface) = unsafe { display::flip_surface(d3d11, driver, window) } {
+            chain = surface.into_raw();
+        } else {
+            let hr = unsafe {
+                create(
+                    null_mut(),
+                    driver,
+                    null_mut(),
+                    0,
+                    null(),
+                    0,
+                    D3D11_SDK_VERSION,
+                    &descriptor,
+                    &mut chain,
+                    &mut device,
+                    null_mut(),
+                    &mut context,
+                )
+            };
+            if hr < 0 {
+                unsafe {
+                    release(chain);
+                    release(context);
+                    release(device);
+                }
+                continue;
+            }
+        }
+        // SAFETY: Both constructors return a private, owned IDXGISwapChain.
+        // Retain it until the optional native reference has been released.
+        if let Some(surface) = unsafe { IDXGISwapChain::from_raw_borrowed(&chain) } {
+            *failure = RuntimeStatus::DxgiIncompatible;
+            let native = display::native_surface(surface);
+            let chain = native.as_ref().unwrap_or(surface).as_raw();
             let present = unsafe { module_offset(method(chain, VTABLE_PRESENT), module) };
             let mut chain1 = null_mut();
             let query: QueryInterface = unsafe { std::mem::transmute(method(chain, 0)) };
@@ -1091,6 +1147,16 @@ unsafe extern "system" fn install(module: *mut c_void) -> u32 {
     let source = unsafe { source_for_module(module) };
     hook_trace!("Install started module={module:p} source={source}");
     let _ = DXGI_SOURCE.set(source);
+    if let Ok(reporter) = RuntimeReporter::new() {
+        let _ = STARTUP.set(reporter);
+    }
+
+    // Don't let a test device displace a game-provided graphics library.
+    // A managed proxy is itself the game's chosen local DXGI library.
+    if source == FrameSource::DxgiInjection && !display::wait_for_local_renderers() {
+        progress(RuntimeStatus::NoRenderer);
+        return 1;
+    }
 
     // ReShade may already own graphics dispatch. Never create competing
     // probe devices in that case, including when registration is refused.
@@ -1098,19 +1164,23 @@ unsafe extern "system" fn install(module: *mut c_void) -> u32 {
         && let Some(registered) = unsafe { reshade_runtime::connect(module) }
     {
         hook_trace!("ReShade API 21 runtime registered={registered}");
+        progress(if registered {
+            RuntimeStatus::WaitingForFrames
+        } else {
+            RuntimeStatus::AddonDeclined
+        });
         return u32::from(!registered);
     }
 
     // Resolve every target before enabling any detours. Probing D3D9 may
     // internally present through DXGI, and probe frames must not claim the
     // limiter source or start a session for a different API.
-    let dxgi_methods = if unsafe { system_dxgi() }.is_some() {
-        unsafe { probe() }
-    } else {
-        None
-    };
+    let mut dxgi_failure = RuntimeStatus::DxgiSurfaceUnavailable;
+    let dxgi_methods = unsafe { probe(&mut dxgi_failure) };
     let (d3d8_methods, d3d9_methods) = if source == FrameSource::DxgiInjection {
-        let d3d8 = if unsafe { system_d3d8() }.is_some() {
+        // Creating the first D3D8 device can take seconds on 32-bit Windows.
+        // Do not initialize this legacy runtime in an unrelated renderer.
+        let d3d8 = if display::renderer_loaded("d3d8.dll") {
             unsafe { probe_d3d8() }
         } else {
             None
@@ -1121,12 +1191,15 @@ unsafe extern "system" fn install(module: *mut c_void) -> u32 {
     };
 
     let mut installed = source == FrameSource::DxgiInjection && unsafe { directdraw::install() };
+    let mut dxgi_ready = false;
     if let Some(dxgi) = unsafe { system_dxgi() }
         && let Some((present, present1)) = dxgi_methods
     {
+        dxgi_failure = RuntimeStatus::DxgiUnavailable;
         let hooked =
             unsafe { install_hook(dxgi, present, present_detour as *mut c_void, &PRESENT) };
         installed |= hooked;
+        dxgi_ready = hooked;
         if hooked && present1 != 0 {
             let _ =
                 unsafe { install_hook(dxgi, present1, present1_detour as *mut c_void, &PRESENT1) };
@@ -1147,6 +1220,13 @@ unsafe extern "system" fn install(module: *mut c_void) -> u32 {
         }
         installed |= unsafe { install_opengl() };
     }
+    progress(if !installed && source != FrameSource::DxgiProxy {
+        RuntimeStatus::NoRenderer
+    } else if !dxgi_ready {
+        dxgi_failure
+    } else {
+        RuntimeStatus::WaitingForFrames
+    });
     HOOKS_READY.store(true, Ordering::Release);
     hook_trace!("Install complete installed={installed}");
     u32::from(!installed)
@@ -1185,6 +1265,18 @@ pub unsafe extern "system" fn DllMain(module: HINSTANCE, reason: u32, _: *mut c_
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{mem::offset_of, sync::Mutex};
+    use windows::Win32::Graphics::{
+        Direct3D9::{
+            IDirect3D9_Vtbl, IDirect3D9Ex_Vtbl, IDirect3DDevice9_Vtbl, IDirect3DDevice9Ex_Vtbl,
+            IDirect3DSwapChain9_Vtbl,
+        },
+        Dxgi::{IDXGISwapChain_Vtbl, IDXGISwapChain1_Vtbl},
+    };
+
+    // HOOKS_READY belongs to the whole process. Only one test may set it or
+    // call a detour at a time.
+    pub(crate) static HOOKS: Mutex<()> = Mutex::new(());
 
     unsafe extern "system" fn echo_flags(
         _: *mut c_void,
@@ -1199,6 +1291,7 @@ mod tests {
 
     #[test]
     fn d3d9_swap_chains_forward_the_full_flags_argument_and_result() {
+        let _hooks = HOOKS.lock().unwrap_or_else(|e| e.into_inner());
         let calls: [(Present9FlagsFn, &AtomicPtr<c_void>); 3] = [
             (present9_chain_detour, &PRESENT9_CHAIN),
             (present9_ex_chain_detour, &PRESENT9_EX_CHAIN),
@@ -1213,6 +1306,62 @@ mod tests {
                 assert_eq!(status, flags as i32);
             }
             slot.store(null_mut(), Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn methods_are_read_from_the_slots_the_sdk_declares() {
+        macro_rules! slot {
+            ($table:ty, $($field:ident).+) => {
+                offset_of!($table, $($field).+) / size_of::<usize>()
+            };
+        }
+        assert_eq!(slot!(IDXGISwapChain_Vtbl, Present), VTABLE_PRESENT);
+        assert_eq!(slot!(IDXGISwapChain1_Vtbl, Present1), VTABLE_PRESENT1);
+        assert_eq!(
+            slot!(IDirect3D9_Vtbl, CreateDevice),
+            VTABLE_D3D9_CREATE_DEVICE
+        );
+        assert_eq!(
+            slot!(IDirect3D9Ex_Vtbl, CreateDeviceEx),
+            VTABLE_D3D9EX_CREATE_DEVICE
+        );
+        assert_eq!(slot!(IDirect3DDevice9_Vtbl, Present), VTABLE_D3D9_PRESENT);
+        assert_eq!(
+            slot!(IDirect3DDevice9_Vtbl, GetSwapChain),
+            VTABLE_D3D9_GET_SWAP_CHAIN
+        );
+        assert_eq!(
+            slot!(IDirect3DDevice9Ex_Vtbl, PresentEx),
+            VTABLE_D3D9EX_PRESENT
+        );
+        assert_eq!(
+            slot!(IDirect3DSwapChain9_Vtbl, Present),
+            VTABLE_D3D9_SWAP_CHAIN_PRESENT
+        );
+        assert_eq!(
+            slot!(IDirect3DSwapChain9_Vtbl, GetPresentParameters),
+            VTABLE_D3D9_SWAP_CHAIN_PARAMETERS
+        );
+    }
+
+    forward!(ButterCapTestMissing(factory: *mut *mut c_void) => "ButterCapTestMissing", missing E_FAIL);
+
+    #[test]
+    fn forwarded_exports_keep_their_arguments_and_report_a_missing_one() {
+        let mut factory = null_mut();
+        // SAFETY: These system functions only read their own arguments. A wrong
+        // argument count would corrupt the stack of a 32-bit caller.
+        unsafe {
+            for discard in [0, 1] {
+                assert_eq!(PIXEndCapture(discard), 0);
+            }
+            let missing = ButterCapTestMissing(&mut factory) as i32;
+            assert!(missing < 0 && factory.is_null());
+            let iid = windows::Win32::Graphics::Dxgi::IDXGIFactory1::IID;
+            let status = CreateDXGIFactory1((&raw const iid).cast(), &mut factory) as i32;
+            assert!(status >= 0 && !factory.is_null());
+            release(factory);
         }
     }
 }

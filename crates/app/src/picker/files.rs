@@ -5,6 +5,7 @@ use std::{
     io::{self, Write},
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 use windows::Win32::{
     System::Com::CoTaskMemFree,
@@ -97,8 +98,16 @@ pub(super) fn resolve_path(folder: Option<&Path>, name: &str) -> io::Result<Path
 }
 
 pub(super) fn validate_extension(path: &mut PathBuf, ext: &str) -> io::Result<()> {
-    if path.extension().is_none() {
-        path.set_extension(ext);
+    // "Orbit 59.94" and "Mr. Racer" are names without an extension.
+    let missing = path.extension().is_none_or(|found| {
+        let found = found.as_encoded_bytes();
+        found.contains(&b' ') || (!found.is_empty() && found.iter().all(u8::is_ascii_digit))
+    });
+    if missing {
+        let mut name = path.file_name().unwrap_or_default().to_owned();
+        name.push(".");
+        name.push(ext);
+        path.set_file_name(name);
     }
     if !path
         .extension()
@@ -112,12 +121,21 @@ pub(super) fn validate_extension(path: &mut PathBuf, ext: &str) -> io::Result<()
     Ok(())
 }
 
-pub(super) fn save_csv(path: &Path, data: &[u8], replace: bool) -> io::Result<()> {
+pub(super) fn save_csv(
+    path: &Path,
+    data: &[u8],
+    replace: bool,
+    cancelled: &AtomicBool,
+) -> io::Result<()> {
     // Publish a complete file, without truncating the old capture on failure.
     let mut file =
         tempfile::NamedTempFile::new_in(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     file.write_all(data)?;
     file.flush()?;
+    // A slow drive may only answer after the picker was closed.
+    if cancelled.load(Ordering::Acquire) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     if replace {
         file.persist(path)
     } else {
@@ -155,6 +173,14 @@ mod tests {
         validate_extension(&mut uppercase, "exe").unwrap();
         assert_eq!(uppercase, Path::new("GAME.EXE"));
         assert!(validate_extension(&mut uppercase, "csv").is_err());
+        for (typed, saved) in [
+            ("Orbit 59.94", "Orbit 59.94.csv"),
+            ("Mr. Racer", "Mr. Racer.csv"),
+        ] {
+            let mut name = PathBuf::from(typed);
+            validate_extension(&mut name, "csv").unwrap();
+            assert_eq!(name, Path::new(saved));
+        }
         assert!(validate_extension(&mut PathBuf::from("capture.csv:stream.csv"), "csv").is_err());
     }
 
@@ -174,10 +200,13 @@ mod tests {
     fn new_csv_cannot_overwrite_an_existing_capture_without_confirmation() {
         let dir = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
         let file = dir.path().join("frames.csv");
-        save_csv(&file, b"first", false).unwrap();
-        assert!(save_csv(&file, b"second", false).is_err());
+        let (open, cancelled) = (AtomicBool::new(false), AtomicBool::new(true));
+        save_csv(&file, b"first", false, &open).unwrap();
+        assert!(save_csv(&file, b"second", false, &open).is_err());
+        assert!(save_csv(&file, b"second", true, &cancelled).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"first");
-        save_csv(&file, b"second", true).unwrap();
+        save_csv(&file, b"second", true, &open).unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"second");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

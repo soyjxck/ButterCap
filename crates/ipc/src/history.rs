@@ -9,6 +9,11 @@ use std::{
 
 const CAPACITY: usize = 12_000;
 const STALE: Duration = Duration::from_millis(1200);
+// A second without a frame is a pause, not a slow frame. The Vulkan layer and
+// the add-on start over after the same gap.
+const PAUSE_US: u32 = 1_000_000;
+// Exchanges in a row, about 0.3 s, before a lower multiplier counts.
+const LOWER_REPORTS: u8 = 3;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Interval {
@@ -128,6 +133,7 @@ struct History {
     detached: bool,
     acknowledged: u32,
     reported_multiplier: u32,
+    lower_reports: u8,
     driver: Option<DriverStatus>,
     mode: GenerationMode,
     pending_mode: bool,
@@ -145,6 +151,11 @@ impl History {
     fn automatic_multiplier(&self, source: FrameSource) -> Option<u32> {
         if self.mode == GenerationMode::Manual {
             return None;
+        }
+        // Dividing would count every generated frame twice, whatever the
+        // driver or its profile says.
+        if source.counts_generated_frames() {
+            return Some(1);
         }
         if let Some(driver) = self.driver
             && driver.multiplier > 0
@@ -167,6 +178,23 @@ impl History {
         }
     }
 
+    /// A generator can skip a single frame, which reads as a lower multiplier.
+    /// Wait until that lasts before raising the base limit. A higher multiplier
+    /// and an unknown one (zero) apply at once.
+    fn accept_multiplier(&mut self, reported: u32) -> u32 {
+        if reported == 0 || reported >= self.reported_multiplier {
+            self.lower_reports = 0;
+        } else {
+            self.lower_reports += 1;
+            if self.lower_reports < LOWER_REPORTS {
+                return self.reported_multiplier;
+            }
+            self.lower_reports = 0;
+        }
+        self.reported_multiplier = reported;
+        reported
+    }
+
     fn clear(&mut self) {
         self.samples.clear();
         self.skip_batches = 0;
@@ -181,33 +209,38 @@ impl History {
         self.duration -= u64::from(self.samples.pop_front().unwrap().duration_us);
     }
 
-    fn add(&mut self, samples: &[Interval], dropped: u32, now: Instant) {
+    fn add(&mut self, mut samples: &[Interval], dropped: u32, now: Instant) {
         if samples.is_empty() && dropped == 0 {
             return;
         }
         self.cached = None;
-        if !samples.is_empty() {
+        if let Some((_, rest)) = samples.split_first() {
             if self
                 .last
                 .is_some_and(|last| now.duration_since(last) >= STALE)
             {
                 self.clear();
+                // The first interval spans the gap. Skip it even if it is
+                // short, because a batch that arrives late widens the gap.
+                samples = rest;
             }
             self.last = Some(now);
         }
         self.dropped = self.dropped.saturating_add(u64::from(dropped));
-        for &sample in samples {
+        // A pause can also come without a stale gap. It can be a little
+        // shorter, or follow a cleared history or a new connection.
+        for &sample in samples.iter().filter(|s| s.duration_us < PAUSE_US) {
             self.duration += u64::from(sample.duration_us);
-            // Expire complete intervals before counting any capacity loss.
             // Keep the interval that spans the left edge of the graph.
             while self.samples.front().is_some_and(|oldest| {
                 self.duration - u64::from(oldest.duration_us) >= FrameSnapshot::WINDOW_US
             }) {
                 self.remove_oldest();
             }
+            // Above 1200 FPS the graph covers less than ten seconds. These
+            // samples arrived, so they don't count as dropped.
             if self.samples.len() == CAPACITY {
                 self.remove_oldest();
-                self.dropped = self.dropped.saturating_add(1);
             }
             self.samples.push_back(sample);
         }
@@ -315,16 +348,14 @@ impl Session {
         let mut history = self.history.lock().unwrap();
         history.driver = driver;
         history.pending_mode = false;
-        let multiplier = if reported_multiplier == 0 {
-            history
+        let multiplier = match history.accept_multiplier(reported_multiplier) {
+            0 => history
                 .automatic_multiplier(self.source)
-                .unwrap_or(fallback)
-        } else {
-            reported_multiplier
+                .unwrap_or(fallback),
+            reported => reported,
         };
         let requested = base_rate(output, multiplier);
         let changed = history.multiplier != 0 && history.multiplier != multiplier;
-        history.reported_multiplier = reported_multiplier;
         history.multiplier = multiplier;
         if history.detached {
             history.acknowledged = acknowledged;
@@ -451,15 +482,53 @@ mod tests {
         h.add(&vec![interval(10_000); 1250], 0, now);
         assert_eq!(h.snapshot().samples.len(), 1000);
         assert_eq!(h.snapshot().dropped, 0);
-        h.add(&[interval(12_000_000)], 0, now);
-        assert_eq!(h.snapshot().samples.len(), 1);
+        h.add(&[interval(900_000)], 0, now);
+        assert_eq!(h.snapshot().samples.len(), 911);
+        assert_eq!(h.snapshot().dropped, 0);
         h.clear();
+        // Trimmed samples were received. Only the two lost on the way count.
         h.add(&vec![interval(1); CAPACITY + 5], 2, now);
         assert_eq!(h.snapshot().samples.len(), CAPACITY);
-        assert_eq!(h.snapshot().dropped, 7);
-        h.add(&[interval(1500)], 3, now + STALE);
+        assert_eq!(h.snapshot().dropped, 2);
+        h.add(&[interval(1400), interval(1500)], 3, now + STALE);
         assert_eq!(h.snapshot().samples, [interval(1500)]);
         assert_eq!(h.snapshot().dropped, 3);
+    }
+
+    #[test]
+    fn a_pause_never_counts_as_a_frame() {
+        let start = Instant::now();
+        let steady = [interval(16_667); 6];
+        // The renderer reports every 100 ms, so the time between two batches
+        // differs a little from the pause between their frames.
+        for (pause_us, gap_ms) in [
+            (1_000_000, 1000),
+            (1_160_000, 1130),
+            (1_160_000, 1230),
+            (950_000, 1260),
+            (5_000_000, 5050),
+            (u32::MAX, 7_200_000),
+        ] {
+            let mut h = History::default();
+            h.add(&steady, 0, start);
+            let mut resumed = vec![interval(pause_us)];
+            resumed.extend(steady);
+            h.add(&resumed, 0, start + Duration::from_millis(gap_ms));
+            let frames = h.snapshot();
+            assert!(frames.samples.len() >= steady.len());
+            assert!(
+                frames.samples.iter().all(|&s| s == interval(16_667)),
+                "A {pause_us} us pause counted after {gap_ms} ms: {:.1} FPS",
+                frames.fps
+            );
+        }
+        // A game can load for seconds right after its first frame.
+        let mut h = History::default();
+        h.add(&[interval(3_000_000), interval(16_667)], 0, start);
+        assert_eq!(h.snapshot().samples, [interval(16_667)]);
+        // A very slow frame is still a frame.
+        h.add(&[interval(999_999)], 0, start + Duration::from_secs(1));
+        assert_eq!(h.snapshot().max_ms, 999.999);
     }
 
     #[test]
@@ -497,11 +566,80 @@ mod tests {
         s.report(30_000, 120_000, (4, None), 2, &[interval(33_333)], 0);
         let frozen = s.read(120_000);
         assert_eq!(frozen.frames.samples, [interval(33_333)]);
-        s.report(30_000, 120_000, (2, None), 2, &[], 0);
+        for _ in 0..LOWER_REPORTS {
+            s.report(30_000, 120_000, (2, None), 2, &[], 0);
+        }
         assert_eq!(s.read(120_000).frame_multiplier, 2);
         assert_eq!(frozen.frame_multiplier, 4);
         s.set_attached(false);
         assert_eq!(s.report(30_000, 120_000, (4, None), 2, &[], 0), 0);
+    }
+
+    #[test]
+    fn a_skipped_generated_frame_keeps_the_cap_and_the_graph() {
+        let s = Session::new(1, 42, "test.exe".into(), 0, FrameSource::Sdk);
+        let report = |acknowledged, multiplier| {
+            let frame = [interval(16_667)];
+            s.report(acknowledged, 120_000, (multiplier, None), 1, &frame, 0)
+        };
+        report(0, 2);
+        // The worker samples the factor of one frame per exchange. Some of
+        // these frames were presented without their generated counterpart.
+        for (i, multiplier) in [2, 1, 2, 2, 1, 1, 2, 1, 2].into_iter().enumerate() {
+            assert_eq!(report(60_000, multiplier), 60_000);
+            let reading = s.read(120_000);
+            assert_eq!(reading.frame_multiplier, 2);
+            assert_eq!(reading.frames.samples.len(), i + 1);
+        }
+        // Generation that stays off counts from the third report.
+        assert_eq!(
+            [1, 1, 1].map(|n| report(60_000, n)),
+            [60_000, 60_000, 120_000]
+        );
+        assert_eq!(s.frame_multiplier(), 1);
+        assert!(!s.read(120_000).applied);
+        // More generated frames and an unknown factor apply at once.
+        assert_eq!(report(120_000, 4), 30_000);
+        assert_eq!(report(30_000, 0), 120_000);
+        assert_eq!(s.frame_multiplier(), 0);
+        // Falling in steps also takes three reports.
+        assert_eq!(
+            [4, 3, 2, 3].map(|n| report(30_000, n)),
+            [30_000, 30_000, 30_000, 40_000]
+        );
+    }
+
+    #[test]
+    fn auto_divides_only_for_sources_that_miss_generated_frames() {
+        use {FrameSource::*, GenerationMode::*};
+        let request = |source, api, multiplier, mode| {
+            let s = Session::new(1, 42, "test.exe".into(), 0, source);
+            let driver = (api != 0).then_some(DriverStatus {
+                api,
+                multiplier,
+                ..Default::default()
+            });
+            s.set_generation_mode(mode);
+            s.report(0, 120_000, (0, driver), 3, &[], 0)
+        };
+        for source in [DxgiProxy, DxgiInjection, VulkanLayer] {
+            for (api, multiplier) in [(0, 0), (11, 0), (12, 0), (11, 2), (12, 2), (12, 4)] {
+                for mode in [Auto, SmoothMotion(11), SmoothMotion(12), SmoothMotion(14)] {
+                    assert_eq!(request(source, api, multiplier, mode), 120_000);
+                }
+                // A multiplier chosen by hand is taken at its word.
+                assert_eq!(request(source, api, multiplier, Manual), 40_000);
+            }
+        }
+        for (source, api) in [(Direct3D11Dll, 11), (Direct3D12Dll, 12)] {
+            assert_eq!(request(source, api, 4, Auto), 30_000);
+            assert_eq!(request(source, api, 4, SmoothMotion(api)), 30_000);
+            assert_eq!(request(source, api, 1, SmoothMotion(api)), 120_000);
+            assert_eq!(request(source, api, 0, SmoothMotion(api)), 60_000);
+            assert_eq!(request(source, api, 0, Auto), 120_000);
+            assert_eq!(request(source, api, 4, Manual), 40_000);
+        }
+        assert_eq!(request(GodotD3D12, 0, 0, SmoothMotion(12)), 60_000);
     }
 
     #[test]

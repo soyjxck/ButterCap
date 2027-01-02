@@ -17,6 +17,10 @@ path = "src/vulkan.rs"
 name = "directdraw_test"
 path = "src/directdraw.rs"
 
+[[bin]]
+name = "late_test"
+path = "src/late.rs"
+
 [dependencies]
 buttercap-present = { path = "../present", features = ["load"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }

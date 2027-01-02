@@ -15,6 +15,15 @@ pub(super) struct Timer {
     handle: Option<OwnedHandle>,
 }
 
+/// How long to spin before the deadline instead of sleeping up to it.
+fn tail(hz: i64, period: i64, initial: i64) -> i64 {
+    // The timer wakes in steps of half a millisecond. The schedule absorbs
+    // that down to a period of 2 ms. Shorter ones leave it less room, so spin
+    // through more of the step: nothing extra at 500 FPS, all of it from 700.
+    let step = (hz / 500 - period).min(hz / 1800);
+    step.max((hz / 4000).min(initial / 16))
+}
+
 impl Timer {
     pub(super) fn new() -> io::Result<Self> {
         let mut hz = 0;
@@ -57,7 +66,8 @@ impl Timer {
         (unsafe { QueryPerformanceCounter(&mut ticks) } != 0 && ticks >= 0).then_some(ticks)
     }
 
-    pub(super) fn until(&self, due: i64, mut now: i64) -> Option<i64> {
+    /// The period is the frame budget behind this deadline.
+    pub(super) fn until(&self, due: i64, mut now: i64, period: i64) -> Option<i64> {
         let initial = due - now;
         if initial <= 0 {
             return Some(now);
@@ -67,9 +77,9 @@ impl Timer {
         if initial > self.hz / 10 + 1 {
             return None;
         }
-        let tail = (self.hz / 4000).min(initial / 16);
+        let tail = tail(self.hz, period, initial);
         // A stalled clock must not leave a renderer spinning or sleeping in
-        // a loop. The normal final 250 us takes far fewer than 65k polls.
+        // a loop. The longest spin, 556 us, takes far fewer than 65k polls.
         let mut polls = 0u16;
         while now < due {
             let remaining = due - now;
@@ -107,6 +117,64 @@ impl Timer {
                 return Some(false);
             }
             (WaitForSingleObject(raw, 200) == WAIT_OBJECT_0).then_some(true)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::schedule::Schedule, *};
+
+    const HZ: i64 = 10_000_000;
+
+    #[test]
+    fn extra_spinning_is_kept_to_periods_below_two_milliseconds() {
+        let spin = |fps: i64, initial_us: i64| tail(HZ, HZ / fps, initial_us * 10) / 10;
+        for fps in [10, 60, 144, 240, 360, 500] {
+            assert_eq!(
+                [800, 1600, 4000, 100_000].map(|us| spin(fps, us)),
+                [50, 100, 250, 250]
+            );
+        }
+        assert_eq!(
+            [540, 600, 700, 1000].map(|fps| spin(fps, 800)),
+            [148, 333, 555, 555]
+        );
+    }
+
+    /// Replay a render loop against the wake-ups measured on Windows 11. They
+    /// spread over the timer's half-millisecond step, and a few miss one step.
+    fn achieved(rate: u32, work_percent: i64) -> f64 {
+        let mut schedule = Schedule::new(HZ);
+        let (mut now, mut random) = (0, 1u32);
+        for _ in 0..20_000 {
+            let start = now + HZ * 10 * work_percent / i64::from(rate);
+            let due = schedule.deadline(start, rate);
+            let tail = tail(HZ, schedule.period(), due - start);
+            now = if due - start > tail {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let missed = if random >> 16 & 63 == 0 { 5000 } else { 0 };
+                let late = 400 + i64::from(random >> 8) % 5000 + missed;
+                (due - tail + late).max(due)
+            } else {
+                due.max(start)
+            };
+            schedule.released(now);
+        }
+        20_000. * HZ as f64 / now as f64
+    }
+
+    #[test]
+    fn late_wake_ups_do_not_lower_high_caps() {
+        for fps in [60, 144, 240, 300, 360, 480, 500, 540, 600, 720, 800, 1000] {
+            for work in [5, 30, 60] {
+                let measured = achieved(fps * 1000, work);
+                let error = measured / f64::from(fps) - 1.;
+                assert!(
+                    error.abs() < 0.01,
+                    "{measured:.1} FPS at a {fps} FPS cap, {work}% work"
+                );
+            }
         }
     }
 }
